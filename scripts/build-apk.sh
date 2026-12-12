@@ -5,6 +5,15 @@
 # tools (no Gradle). The app carries ikernel (build/android/ikernel, scripts/build.sh) as
 # a native library: the one place in a package an app may execute a file from.
 # Debuggable, so that run-as can put the firmware into its data directory.
+#
+# A second copy beside the project's own (IDROID_FORK=1): another package name, so that it
+# installs beside the app of the project's releases instead of over it, and a name of its own in
+# the launcher (IDROID_LABEL). The two share their iOS: both apps' manifests carry
+# android:sharedUserId (the project's already does) and the copy's is pointed at that app's root
+# once, from Settings (app/.../SharedRoot.java), so it runs the iOS already installed there.
+# Both must be signed with one key to share a user, so a copy is installed beside the release
+# and never over it. A build of changed code: TRADEMARKS.md asks for a name and a package of its
+# own, which is what this gives it.
 set -e
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
@@ -25,8 +34,38 @@ if [ -z "$VERSION_CODE" ]; then
   [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
 fi
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
-"$BT/aapt2" compile --dir app/res -o "$O/res.zip"
-"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+MANIFEST=app/AndroidManifest.xml
+RES=app/res
+if [ -n "$IDROID_FORK" ]; then
+  PKG="${IDROID_PACKAGE:-dev.idroid.panel.fork}"
+  LABEL="${IDROID_LABEL:-iDroid Fork}"
+  SHARED="${IDROID_SHARED_USER_ID:-dev.idroid.panel.fork}"  # its own: a user id is an app's name
+
+  MANIFEST="$O/AndroidManifest.xml"
+  RES="$O/res"
+  # The package name, the user id and the name in the launcher: the manifest's own words, and
+  # the two places the package name is spelled out inside it (the settings' task and the logs'
+  # authority, which the system keeps one per device).
+  sed -e "s/package=\"dev\.idroid\.panel\"/package=\"$PKG\"/" \
+      -e "s/android:label=\"iDroid\"/android:label=\"$LABEL\"/" \
+      -e "s/dev\.idroid\.panel\.settings/$PKG.settings/" \
+      -e "s/dev\.idroid\.panel\.logs/$PKG.logs/" \
+      -e "s/dev\.idroid\.panel\.guide/$PKG.guide/" \
+      -e "s|android:sharedUserId=\"dev\.idroid\.panel\"|android:sharedUserId=\"$SHARED\"|" \
+      app/AndroidManifest.xml > "$MANIFEST"
+  grep -q "package=\"$PKG\"" "$MANIFEST" || { echo "build-apk.sh: the package name did not change"; exit 1; }
+  grep -q "sharedUserId=\"$SHARED\"" "$MANIFEST" || { echo "build-apk.sh: no shared user id"; exit 1; }
+  # The resources are the project's, but for the launcher's shortcut, which names the settings'
+  # class by the package. Copied, so that aapt2 sees plain files.
+  cp -R app/res "$RES"
+  sed -e "s|android:targetPackage=\"dev\.idroid\.panel\"|android:targetPackage=\"$PKG\"|" \
+      -e "s|android:targetClass=\"dev\.idroid\.panel\.|android:targetClass=\"$PKG.|" \
+      app/res/xml/shortcuts.xml > "$RES/xml/shortcuts.xml"
+  echo "build-apk.sh: a copy of its own: $PKG, \"$LABEL\", user id $SHARED"
+fi
+"$BT/aapt2" compile --dir "$RES" -o "$O/res.zip"
+"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest "$MANIFEST" --java "$O/gen" \
+  --custom-package dev.idroid.panel \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')

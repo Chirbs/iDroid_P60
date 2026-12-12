@@ -43,6 +43,10 @@ Change, before you publish anything built from changed code:
 | the package name | `package` in `app/AndroidManifest.xml`, and the Java package `dev.idroid.panel` |
 | the icon and the boot picture | `tools/gen_logo.py` and what it writes (`app/res/drawable/ic_launcher_*.xml`, `assets/idroid-*.svg`), `BootAnimation.java` |
 
+`scripts/build-apk.sh` with `IDROID_FORK=1` does the name and the package name of a build of
+changed code (`IDROID_LABEL`, `IDROID_PACKAGE`), which is what those two rows ask for; the icon
+and the boot picture are the third row, and `tools/gen_logo.py` is where they come from.
+
 Questions about using the name or the picture: open an issue.
 
 iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC. iDroid

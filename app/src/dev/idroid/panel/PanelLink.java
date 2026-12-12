@@ -19,6 +19,18 @@ import java.util.concurrent.LinkedBlockingQueue;
 final class PanelLink {
     /** The port a system serves the link on unless another program has it (Kernel.panelPort). */
     static final int PORT = 27042;
+
+    /**
+     * How many steps past {@link #PORT} this app's links start: the project's own copy at the
+     * port, a copy built as another package (scripts/build-apk.sh, IDROID_FORK) past it, so
+     * that two copies of the app running at once do not race for the same port, where the
+     * first to bind it would be the one whose system the other's app serves.
+     */
+    static int firstStep(Context c) {
+        int step = 1;
+        for (char ch : c.getPackageName().toCharArray()) step = (step * 31 + ch) & 0xffff;
+        return step % 4;
+    }
     private static final int FRAME = 0x42464449;  // 'IDFB'
     static final int POWER = 0x57504449;  // 'IDPW': also the first thing a server sends
     private static final int TOUCH = 0x43544449;  // 'IDTC'

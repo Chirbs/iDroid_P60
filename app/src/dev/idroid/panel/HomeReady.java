@@ -18,7 +18,7 @@ final class HomeReady {
 
     private static File dir(Context c) {
         // Not /var/run: the boot makes that anew, and a watch on the one before sees nothing.
-        return new File(Kernel.home(c), "root/private/var/idroid");
+        return new File(Kernel.root(c), "private/var/idroid");
     }
 
     /** A new system is about to boot: what the last one said goes. */

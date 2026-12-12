@@ -38,6 +38,10 @@ import java.util.Locale;
  */
 public final class SetupActivity extends Activity {
     private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
+    /** Opened from Settings to choose an iOS another copy has (SharedRoot): its firmware step. */
+    static final String EXTRA_SHARED_ROOT = "shared-root";
+    /** The same for this page's lifetime: the page is rebuilt on coming back to it. */
+    private boolean openedForSharedRoot;
 
     private Ui ui;
     private int WHITE, GREY, GREEN, AMBER, RED, CARD;  // the palette (Ui), under the names the code reads
@@ -105,6 +109,10 @@ public final class SetupActivity extends Activity {
         setContentView(root);
 
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
+        else if (getIntent().getBooleanExtra(EXTRA_SHARED_ROOT, false)) {
+            openedForSharedRoot = true;
+            step = Step.FIRMWARE;
+        }
         else if (DownloadService.running()) step = Step.FIRMWARE;
         else if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) step = Step.BACKGROUND;
         else if (Setup.needsMacGuide(this)) step = Step.FIRST_BOOT;
@@ -441,6 +449,47 @@ public final class SetupActivity extends Activity {
                 + "/" + (FirmwareDownload.have(this) == 0);
     }
 
+    /**
+     * Another copy of iDroid's iOS, already installed: choosing it takes no download. The copy
+     * runs it with `--root` there, which needs the other app to be the project's own build (its
+     * directory is readable through run-as) and both to be of the same user.
+     */
+    private void sharedRootRow(boolean sharing) {
+        String pkg = "dev.idroid.panel";
+        if (getPackageName().equals(pkg) && !sharing) return;  // the copy itself: nothing to share
+        if (sharing) {
+            text(body, getString(R.string.shared_root_on, SharedRoot.root(this).getPath()), 13, GREY);
+            button(body, getString(R.string.shared_root_off), v -> {
+                SharedRoot.forget(this);
+                render();
+            });
+            return;
+        }
+        text(body, getString(R.string.shared_root_body), 15, WHITE);
+        button(body, getString(R.string.shared_root_choose), v -> chooseSharedRoot(pkg));
+    }
+
+    /**
+     * Finds the other app's root with `run-as` (the file the app's user may read) and points
+     * this copy at it. A phone where run-as does not answer says so, and the download after
+     * this row is the way on.
+     */
+    private void chooseSharedRoot(String pkg) {
+        SharedRoot.Root found = SharedRoot.find(pkg);
+        if (found == null) {
+            new android.app.AlertDialog.Builder(this).setTitle(R.string.shared_root_title)
+                    .setMessage(R.string.shared_root_missing)
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        // The pointer is kept for the next boot; this page then says how to start it (the
+        // app's own boot, MainActivity, asks Kernel.boot, which reads the pointer).
+        if (SharedRoot.configure(this, found.root)) {
+            Setup.markDone(this);  // its guide has been through, and this one ran it
+            go(Step.FIRST_BOOT);
+        }
+    }
+
     /** The install's step, in words (the notification shows it too). */
     static String installStep(android.content.Context c) {
         String step = FirmwareInstall.stepName();
@@ -459,9 +508,14 @@ public final class SetupActivity extends Activity {
         firmwareShape = firmwareShape();
         if (Kernel.hasFirmware(this)) {
             item(R.string.firmware_title, getString(R.string.firmware_installed), GREEN);
+            if (SharedRoot.root(this) != null) sharedRootRow(true);
+            else if (openedForSharedRoot) sharedRootRow(false);
             return;
         }
         next.setEnabled(false);
+        // Before a download of ~11 GB and an unpacking of ~28 GB: an iOS already installed for
+        // another copy of iDroid on this phone, read through run-as (SharedRoot).
+        sharedRootRow(false);
         String total = Setup.bytes(FirmwareDownload.total(this));
         Device device = Device.current(this);
         text(body, getString(R.string.firmware_body, device.version, device.build, device.name, total, device.system), 16, WHITE);

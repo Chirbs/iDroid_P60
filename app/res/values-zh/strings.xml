@@ -209,4 +209,15 @@
     <string name="exit_launch">内核启动失败</string>
     <string name="exit_status">客体运行 %1$d 秒后退出（状态码 %2$d）\n最后的日志类别（可能无关）— %3$s</string>
     <string-array name="exit_categories"><item>未知</item><item>客体断点</item><item>内核错误</item><item>异常中止</item><item>进程退出</item></string-array>
+    <!-- 另一份 iDroid 已安装的 iOS（SetupActivity、SharedRoot）：与本项目并列构建的另一份应用
+         （scripts/build-apk.sh、IDROID_FORK）通过 run-as 读取并使用那份已安装的 iOS，而不必再下载、
+         解包一份。 -->
+    <string name="shared_root_title">另一份 iDroid 的 iOS</string>
+    <string name="shared_root_body">本机另一份 iDroid 已经安装了 iOS。这份可以改用那一份：不下载任何东西，两者共用同一个 iOS（同时只能运行一个）。</string>
+    <string name="shared_root_choose">使用已安装的 iOS</string>
+    <string name="shared_root_missing">没有找到本份可以读取的、另一份 iDroid 的 iOS：对方必须是本项目自己构建的版本，已安装并已准备好固件。请用下面的下载继续。</string>
+    <string name="shared_root_on">正在使用 %1$s 上的 iOS，它属于另一份 iDroid。</string>
+    <string name="shared_root_off">改回使用本份自己的 iOS</string>
+    <string name="settings_guide">设置向导</string>
+    <string name="settings_guide_detail">固件、权限与首次启动</string>
 </resources>

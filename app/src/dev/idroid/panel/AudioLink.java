@@ -128,11 +128,11 @@ final class AudioLink {
                     int w = track.write(samples, 0, samples.length);
                     if (w < 0) throw new IOException("AudioTrack: " + w);
                     written += w / frame;
-                    long now = android.os.SystemClock.elapsedRealtime();
-                    if ((dry > 0 || skips > 0) && now - since >= 5000) {
-                        Log.i(TAG, "in " + (now - since) / 1000 + " s: " + framesIn + " frames in, "
+                    long at = android.os.SystemClock.elapsedRealtime();
+                    if ((dry > 0 || skips > 0) && at - since >= 5000) {
+                        Log.i(TAG, "in " + (at - since) / 1000 + " s: " + framesIn + " frames in, "
                                 + dry + " dry, " + skips + " skipped behind");
-                        since = now;
+                        since = at;
                         framesIn = dry = skips = 0;
                     }
                 }

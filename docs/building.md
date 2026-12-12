@@ -57,6 +57,43 @@ scripts/build-apk.sh
 > builds use your local keystore; if you distribute a modified build, change the app name,
 > package name, and icon as required by [TRADEMARKS.md](../TRADEMARKS.md).
 
+### A copy beside the release, on the same iOS
+
+A build of changed code is not signed with the project's key, so it cannot install over a
+release: Android takes an update only from the same package name and the same key. Removing the
+release to install the build takes the firmware with it (it is the app's own data directory,
+about 28 GB, prepared once). The way to run a build while keeping the release's iOS is a second
+app beside it:
+
+```sh
+IDROID_FORK=1 IDROID_LABEL="iDroid Fork" scripts/build-apk.sh   # -> build/apk/idroid.apk
+```
+
+That build has a package name of its own (`IDROID_PACKAGE`, `dev.idroid.panel.fork` by default),
+the label above in the launcher, and its own `android:sharedUserId`; the release's manifest
+carries `android:sharedUserId="dev.idroid.panel"`. The two then read the same root, the release's:
+in the copy, Settings → Setup guide → the firmware step offers **Use the installed iOS**, which
+finds the release's data directory with `run-as` (the release is debuggable) and keeps
+`files/ios-from` pointing at its `root`; every boot of the copy passes that as `--root`
+(app/.../SharedRoot.java). Nothing is downloaded or unpacked a second time.
+
+What to know about it:
+
+- The copy reads the release's root, it does not write it: the daemons, the Metal bundle and the
+  camera provider in the root stay the release's, so a change to `guest/` or to the GPU bundle
+  needs the release rebuilt too. What is the copy's own lives in its own directory
+  (`ikernel.args`, `ikernel.log`, `gpu-host.log`, the device and launcher settings).
+- One iOS, one system at a time: the two apps share its Data volume, its Home Screen and its
+  links, so run one and stop it before starting the other.
+- The links' ports and the GPU's socket are the app's own (the copy's start past the release's),
+  so a copy that is started while the release runs does not take the release's links.
+- Changing the package name or `sharedUserId` of a build that is installed needs it removed
+  first, and removing the release removes the firmware with it. Point the copy at the root before
+  uninstalling anything.
+- `IDROID_SHARED_USER_ID` and `IDROID_PACKAGE` override the two names. Both apps being installed
+  with different keys is fine: they are two packages, and only packages that share a
+  `sharedUserId` must share a key.
+
 ## Deploying from a computer (`scripts/demo.sh`)
 
 ```sh

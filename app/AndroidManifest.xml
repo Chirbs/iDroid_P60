@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.idroid.panel">
+    package="dev.idroid.panel"
+    android:sharedUserId="dev.idroid.panel">
     <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
+    <!-- sharedUserId: the app's user, fixed at install time, so that a copy built as another
+         package (scripts/build-apk.sh, IDROID_FORK) may be installed beside this one and run
+         the iOS installed here rather than a second one; TRADEMARKS.md, SharedRoot.java. The
+         system refuses the copy unless both carry it, and two apps must be signed with one key
+         to share a user: install this one over the last only with the key it had (its release's). -->
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -53,6 +59,7 @@
             android:name=".SetupActivity"
             android:exported="false"
             android:theme="@style/Theme.Idroid"
+            android:taskAffinity="dev.idroid.panel.guide"
             android:screenOrientation="portrait" />
         <!-- The logs' archives, to the app they are shared with (LogShare). -->
         <provider

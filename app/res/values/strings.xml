@@ -212,4 +212,15 @@
     <string name="exit_launch">Kernel launch failed</string>
     <string name="exit_status">Guest exited after %1$d s (status %2$d)\nLast log category (may be unrelated) — %3$s</string>
     <string-array name="exit_categories"><item>unknown</item><item>guest breakpoint</item><item>panic</item><item>abort</item><item>exit</item></string-array>
+    <!-- Another copy of iDroid's installed iOS (SetupActivity, SharedRoot): an app built beside the
+         project's own (scripts/build-apk.sh, IDROID_FORK) runs the iOS already installed for that
+         one, read through run-as, instead of downloading and unpacking a second. -->
+    <string name="shared_root_title">The iOS of another iDroid</string>
+    <string name="shared_root_body">An iOS is installed for another copy of iDroid on this phone. This copy can run that one: nothing is downloaded, and the two share it (one at a time).</string>
+    <string name="shared_root_choose">Use the installed iOS</string>
+    <string name="shared_root_missing">No iOS of another iDroid was found that this copy may read: the other app must be the project\'s own build, installed, with its firmware. The download below is the way on.</string>
+    <string name="shared_root_on">Running the iOS at %1$s, installed for another copy of iDroid.</string>
+    <string name="shared_root_off">Use this copy\'s own iOS instead</string>
+    <string name="settings_guide">Setup guide</string>
+    <string name="settings_guide_detail">The firmware, the permissions and the first start</string>
 </resources>
