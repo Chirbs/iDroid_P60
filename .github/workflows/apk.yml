@@ -203,14 +203,19 @@ jobs:
           (cd out && shasum -a 256 "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
 
-      # A failure's log, kept: the run's log is not always to be had, and build/apk.log has the
-      # compiler's words in it.
-      - uses: actions/upload-artifact@v7
+      # A failure's log: the run's own log is not always to be had, and build/apk.log has the
+      # compiler's and the linker's words in it. The step's summary is read on the run's page.
+      - name: What the build said
         if: failure()
-        with:
-          name: apk-log
-          path: build/apk.log
-          overwrite: true
+        run: |
+          {
+            echo '```'
+            grep -E ': error:|error:|^build-apk.sh: ' build/apk.log | head -40
+            echo '...'
+            tail -40 build/apk.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat build/apk.log | tail -60
 
       - uses: actions/upload-artifact@v7
         with:
