@@ -336,7 +336,7 @@ final class Kernel {
      * to bind it would be the one whose system the other's app then serves.
      */
     private static int freePorts(Context c) {
-        final int first = PanelLink.PORT + PanelLink.firstStep(c) * STEP;
+        final int first = PanelLink.PORT + PanelLink.firstStep(c.getPackageName()) * STEP;
         long deadline = android.os.SystemClock.uptimeMillis() + 1000;
         while (!canBind(first) || !canBind(first + 1)) {
             if (android.os.SystemClock.uptimeMillis() < deadline) {

@@ -450,13 +450,11 @@ public final class SetupActivity extends Activity {
     }
 
     /**
-     * Another copy of iDroid's iOS, already installed: choosing it takes no download. The copy
-     * runs it with `--root` there, which needs the other app to be the project's own build (its
-     * directory is readable through run-as) and both to be of the same user.
+     * Another copy of iDroid's iOS, already installed: choosing it takes no download, and no
+     * second 28 GB root. The copies are packages of one user (android:sharedUserId in both
+     * manifests), so the other one's directory is this one's to read.
      */
     private void sharedRootRow(boolean sharing) {
-        String pkg = "dev.idroid.panel";
-        if (getPackageName().equals(pkg) && !sharing) return;  // the copy itself: nothing to share
         if (sharing) {
             text(body, getString(R.string.shared_root_on, SharedRoot.root(this).getPath()), 13, GREY);
             button(body, getString(R.string.shared_root_off), v -> {
@@ -465,28 +463,21 @@ public final class SetupActivity extends Activity {
             });
             return;
         }
-        text(body, getString(R.string.shared_root_body), 15, WHITE);
-        button(body, getString(R.string.shared_root_choose), v -> chooseSharedRoot(pkg));
-    }
-
-    /**
-     * Finds the other app's root with `run-as` (the file the app's user may read) and points
-     * this copy at it. A phone where run-as does not answer says so, and the download after
-     * this row is the way on.
-     */
-    private void chooseSharedRoot(String pkg) {
-        SharedRoot.Root found = SharedRoot.find(pkg);
-        if (found == null) {
-            new android.app.AlertDialog.Builder(this).setTitle(R.string.shared_root_title)
-                    .setMessage(R.string.shared_root_missing)
-                    .setPositiveButton(android.R.string.ok, null).show();
+        java.util.List<File> others = SharedRoot.others(this);
+        if (others.isEmpty()) {
+            // Only where this page was opened for it (Settings): a copy whose own iOS is
+            // missing says why the row is not there, and the download after it is the way on.
+            if (openedForSharedRoot) text(body, getString(R.string.shared_root_missing), 15, RED);
             return;
         }
-        // The pointer is kept for the next boot; this page then says how to start it (the
-        // app's own boot, MainActivity, asks Kernel.boot, which reads the pointer).
-        if (SharedRoot.configure(this, found.root)) {
-            Setup.markDone(this);  // its guide has been through, and this one ran it
-            go(Step.FIRST_BOOT);
+        text(body, getString(R.string.shared_root_body), 15, WHITE);
+        text(body, getString(R.string.shared_root_title), 15, WHITE);
+        for (File root : others) {
+            button(body, root.getPath(), v -> {
+                if (!SharedRoot.configure(this, root)) return;
+                Setup.markDone(this);  // the other copy's guide has been through, and this ran it
+                go(Step.FIRST_BOOT);
+            });
         }
     }
 

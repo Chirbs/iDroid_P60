@@ -138,7 +138,7 @@ final class Gpu {
                 } else if (display != null) {
                     Collections.addAll(cmd, "--mode", display.mode());
                 } else if (device != Device.WATCH) {
-                    int[] panel = panel(home);
+                    int[] panel = panel(c);
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
@@ -316,7 +316,7 @@ final class Gpu {
      * The panel the guest draws, from the identity the firmware's preparation wrote
      * (kernel/identity.cpp), or null where there is none or it is the default's.
      */
-    private static int[] panel(File home) {
+    private static int[] panel(Context c) {
         int w = 0, h = 0;
         for (String line : Kernel.lines(new File(Kernel.root(c), "System/Library/Caches/idroid/identity"))) {
             try {

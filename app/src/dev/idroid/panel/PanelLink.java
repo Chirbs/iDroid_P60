@@ -24,11 +24,12 @@ final class PanelLink {
      * How many steps past {@link #PORT} this app's links start: the project's own copy at the
      * port, a copy built as another package (scripts/build-apk.sh, IDROID_FORK) past it, so
      * that two copies of the app running at once do not race for the same port, where the
-     * first to bind it would be the one whose system the other's app serves.
+     * first to bind it would be the one whose system the other's app serves. The package
+     * name, not the app: this file is the link alone, with nothing of Android in it.
      */
-    static int firstStep(Context c) {
+    static int firstStep(String pkg) {
         int step = 1;
-        for (char ch : c.getPackageName().toCharArray()) step = (step * 31 + ch) & 0xffff;
+        for (char ch : pkg.toCharArray()) step = (step * 31 + ch) & 0xffff;
         return step % 4;
     }
     private static final int FRAME = 0x42464449;  // 'IDFB'

@@ -213,8 +213,7 @@
          （scripts/build-apk.sh、IDROID_FORK）通过 run-as 读取并使用那份已安装的 iOS，而不必再下载、
          解包一份。 -->
     <string name="shared_root_title">另一份 iDroid 的 iOS</string>
-    <string name="shared_root_body">本机另一份 iDroid 已经安装了 iOS。这份可以改用那一份：不下载任何东西，两者共用同一个 iOS（同时只能运行一个）。</string>
-    <string name="shared_root_choose">使用已安装的 iOS</string>
+    <string name="shared_root_body">本机另一份 iDroid 已经安装了 iOS。本份可以直接运行那一份，而不必再下载、解包自己的：两者共用同一个 iOS，同时只能运行一个。</string>
     <string name="shared_root_missing">没有找到本份可以读取的、另一份 iDroid 的 iOS：对方必须是本项目自己构建的版本，已安装并已准备好固件。请用下面的下载继续。</string>
     <string name="shared_root_on">正在使用 %1$s 上的 iOS，它属于另一份 iDroid。</string>
     <string name="shared_root_off">改回使用本份自己的 iOS</string>

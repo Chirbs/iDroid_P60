@@ -8,12 +8,12 @@
 #
 # A second copy beside the project's own (IDROID_FORK=1): another package name, so that it
 # installs beside the app of the project's releases instead of over it, and a name of its own in
-# the launcher (IDROID_LABEL). The two share their iOS: both apps' manifests carry
-# android:sharedUserId (the project's already does) and the copy's is pointed at that app's root
-# once, from Settings (app/.../SharedRoot.java), so it runs the iOS already installed there.
-# Both must be signed with one key to share a user, so a copy is installed beside the release
-# and never over it. A build of changed code: TRADEMARKS.md asks for a name and a package of its
-# own, which is what this gives it.
+# the launcher (IDROID_LABEL). The two share their iOS: both manifests carry the same
+# android:sharedUserId (IDROID_SHARED_USER_ID), so the system installs them as one user, and the
+# copy runs the root the other one has set up (app/.../SharedRoot.java) instead of a second one.
+# One user is one key: the copy has to be signed with the release's key to be installable beside
+# it, and a fork build of a pull request is not. A build of changed code: TRADEMARKS.md asks for
+# a name and a package of its own, which is what this gives it.
 set -e
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
@@ -39,7 +39,8 @@ RES=app/res
 if [ -n "$IDROID_FORK" ]; then
   PKG="${IDROID_PACKAGE:-dev.idroid.panel.fork}"
   LABEL="${IDROID_LABEL:-iDroid Fork}"
-  SHARED="${IDROID_SHARED_USER_ID:-dev.idroid.panel.fork}"  # its own: a user id is an app's name
+  # The release's user id by default: the copy is to see the release's directory as its own.
+  SHARED="${IDROID_SHARED_USER_ID:-dev.idroid.panel}"
 
   MANIFEST="$O/AndroidManifest.xml"
   RES="$O/res"
