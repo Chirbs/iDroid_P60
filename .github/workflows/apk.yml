@@ -28,6 +28,35 @@ permissions:
   contents: read
 
 jobs:
+  # The app's Java on its own (seconds, not the build's minutes): its errors are what a change to
+  # app/src most often gets wrong, and they are on the run's page as annotations.
+  javac:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compile
+        run: |
+          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          rm -rf build/javac && mkdir -p build/javac/gen
+          "$BT/aapt2" compile --dir app/res -o build/javac/res.zip
+          "$BT/aapt2" link -o build/javac/base.apk -I "$JAR" --manifest app/AndroidManifest.xml \
+            --java build/javac/gen --custom-package dev.idroid.panel build/javac/res.zip
+          set +e
+          javac --release 8 -Xlint:-options -cp "$JAR" -d build/javac/classes \
+            $(find app/src build/javac/gen -name '*.java') > build/javac/javac.log 2>&1
+          code=$?
+          set -e
+          cat build/javac/javac.log
+          if [ "$code" != 0 ]; then
+            grep ': error:' build/javac/javac.log | head -25 | while IFS= read -r line; do
+              echo "::error file=${line%%:*}::${line}"
+            done
+            exit 1
+          fi
+
   build:
     runs-on: xcode-27
     timeout-minutes: 120
@@ -156,9 +185,13 @@ jobs:
         run: |
           # The errors as annotations: a build of everything is minutes long, and the run's log
           # is not always to be had, while an annotation is on the run's own page.
-          if ! ( set -o pipefail; scripts/build-apk.sh | tee build/apk.log ); then
+          # (stderr too: the compiler's errors are there, and the log is what is read below)
+          if ! ( set -o pipefail; scripts/build-apk.sh 2>&1 | tee build/apk.log ); then
             grep -E ': error:|^build-apk.sh: ' build/apk.log | head -20 | while IFS= read -r line; do
               echo "::error file=${line%%:*}::${line}"
+            done
+            tail -40 build/apk.log | while IFS= read -r line; do
+              echo "::error ::$line"
             done
             exit 1
           fi
