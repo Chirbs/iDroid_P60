@@ -154,7 +154,14 @@ jobs:
 
       - name: APK
         run: |
-          scripts/build-apk.sh | tee build/apk.log
+          # The errors as annotations: a build of everything is minutes long, and the run's log
+          # is not always to be had, while an annotation is on the run's own page.
+          if ! ( set -o pipefail; scripts/build-apk.sh | tee build/apk.log ); then
+            grep -E ': error:|^build-apk.sh: ' build/apk.log | head -20 | while IFS= read -r line; do
+              echo "::error file=${line%%:*}::${line}"
+            done
+            exit 1
+          fi
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
