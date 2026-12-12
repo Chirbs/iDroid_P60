@@ -59,43 +59,47 @@ scripts/build-apk.sh
 
 ### A copy beside the release, on the same iOS
 
-A build of changed code cannot install over a release unless it is signed with the project's
-key. Removing the release to install the build takes the firmware with it (it is the app's own
-data directory, about 28 GB, prepared once). The way to run a build beside the release is a
-second app of the same user:
+A build of changed code is not signed with the project's key, so Android will not install it over
+a release: an update takes the same package name and the same key. Uninstalling the release to
+install the build takes the firmware with it (the iOS is the app's own data directory, about
+28 GB, prepared once). The way to run a build and keep that iOS is a second app beside the
+release, with the iOS moved into it:
 
 ```sh
-IDROID_FORK=1 IDROID_LABEL="iDroid Fork" scripts/build-apk.sh   # -> build/apk/idroid.apk
+IDROID_FORK=1 IDROID_LABEL="iDroid Fork" scripts/build-apk.sh   # build/apk/idroid.apk
+scripts/fork-root.sh                                            # install it, move the iOS in
 ```
 
-That build has a package name of its own (`IDROID_PACKAGE`, `dev.idroid.panel.fork` by
-default), the label above in the launcher, and the release's `android:sharedUserId`
-(`IDROID_SHARED_USER_ID`, `dev.idroid.panel`). Because the two carry one user id, the system
-installs them as one user: each sees the other's directory as its own files, and the copy's
-firmware step (Setup guide in Settings) offers **the iOS at /data/user/0/dev.idroid.panel/files/root**,
-which it then boots (`--root`, app/.../SharedRoot.java). Nothing is downloaded or unpacked a
-second time.
+The build has a package name of its own (`IDROID_PACKAGE`, `dev.idroid.panel.fork` by default),
+the label above in the launcher, and an `android:sharedUserId` of its own. `scripts/fork-root.sh`
+then takes the iOS out of the release's data directory over `adb` (`run-as`, as
+`scripts/demo.sh` writes there), uninstalls the release, installs the copy, and unpacks the iOS
+into the copy's own directory, with the markers, the registry and the speaker's driver that
+`scripts/demo.sh` would have made. Nothing is downloaded: the firmware is the one the release
+already had. `scripts/fork-root.sh --stage DIR` takes it from an unpacked IPSW on the machine
+instead, for a phone whose release has no iOS of its own any more.
 
 What to know about it:
 
-- **The copy has to be signed with the release's key.** One user is one key: with another key
-  the copy cannot be installed beside the release at all (`INSTALL_FAILED_SHARED_USER_INCOMPATIBLE`),
-  and with the project's key it installs without touching the release. A pull request's build
-  (signed with a key made for the run) needs the same flag set with `IDROID_SHARED_USER_ID` of
-  its own, and then it has no iOS to share.
-- **One user is one installed set.** Installing either over the other replaces them both, and
-  removing one removes both, with the iOS. That is what makes the two incompatible with a
-  release that was not built with the flag: a release from before this change has no
-  `sharedUserId`, so a copy cannot join it, and installing this build over such a release
-  needs the firmware prepared again.
-- The copy reads the release's root, it does not write it: the daemons, the Metal bundle and
-  the camera provider in the root stay the release's, so a change to `guest/` or to the GPU
-  bundle needs the release rebuilt too. What is the copy's own lives in its own directory
-  (`ikernel.args`, `ikernel.log`, `gpu-host.log`, the device and launcher settings).
-- One iOS, one system at a time: the two share its Data volume, its Home Screen and its links,
-  so run one and stop it before starting the other.
-- The links' ports and the GPU's socket are the app's own (the copy's start past the
-  release's), so a copy started while the release runs does not take the release's links.
+- **The move is one-way unless the release is installed again.** The release's package goes
+  (`adb uninstall`), and with it the copy of the iOS inside it; the copy has the only one after
+  that. Installing the release again gives a fresh app with no iOS: it can be pointed at the
+  copy's root the same way, in reverse, but the copy is the one that boots then.
+- It needs room for two copies of the iOS for the while the move takes (about 28 GB free in
+  `/data/local/tmp`, and whatever the filesystem needs on top).
+- A phone with two packages of **one** user id can skip the move. Both apps' manifests carry one
+  `android:sharedUserId` (`IDROID_SHARED_USER_ID=<the release's>`), and then the copy reads the
+  release's directory as its own and boots it in place (`app/.../SharedRoot.java`): the firmware
+  step offers it, and Settings' Setup guide is where it is offered again. That needs one key for
+  both packages, so it is for a build signed with the project's key (a release of your own), not
+  for a build of a pull request.
+- The copy's own files are its own (its `files/`, its `ikernel.args`, its logs, its device and
+  launcher settings, its cache), so the two can be installed at once; but the iOS is one, so run
+  one at a time. The links' ports start past the other's (`PanelLink.firstStep`) and the GPU's
+  socket is the package's, so a copy started beside the release does not take its links.
+- The iOS in the copy is the release's, daemons and Metal bundle included; a change to `guest/`
+  or to the GPU bundle needs those files put there again (the copy's own boot installs what its
+  package carries, into a root that is its own).
 
 ## Deploying from a computer (`scripts/demo.sh`)
 

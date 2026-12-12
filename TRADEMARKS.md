@@ -45,9 +45,7 @@ Change, before you publish anything built from changed code:
 
 `scripts/build-apk.sh` with `IDROID_FORK=1` does the name and the package name of a build of
 changed code (`IDROID_LABEL`, `IDROID_PACKAGE`), which is what those two rows ask for; the icon
-and the boot picture are the third row, and `tools/gen_logo.py` is where they come from. A
-build that keeps the project's user id (`IDROID_SHARED_USER_ID` left at its default) is a copy
-beside a release of the same key, not a separate application: name and package still change.
+and the boot picture are the third row, and `tools/gen_logo.py` is where they come from.
 
 Questions about using the name or the picture: open an issue.
 
