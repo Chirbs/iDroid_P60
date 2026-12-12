@@ -52,7 +52,7 @@ jobs:
           cat build/javac/javac.log
           if [ "$code" != 0 ]; then
             grep ': error:' build/javac/javac.log | head -25 | while IFS= read -r line; do
-              echo "::error file=${line%%:*}::${line}"
+              echo "::error title=javac::$line"
             done
             exit 1
           fi
@@ -187,11 +187,12 @@ jobs:
           # is not always to be had, while an annotation is on the run's own page.
           # (stderr too: the compiler's errors are there, and the log is what is read below)
           if ! ( set -o pipefail; scripts/build-apk.sh 2>&1 | tee build/apk.log ); then
+            # (no file: the line may have colons of its own, and its words are what is needed)
             grep -E ': error:|^build-apk.sh: ' build/apk.log | head -20 | while IFS= read -r line; do
-              echo "::error file=${line%%:*}::${line}"
+              echo "::error title=APK::$line"
             done
             tail -40 build/apk.log | while IFS= read -r line; do
-              echo "::error ::$line"
+              echo "::error title=APK::$line"
             done
             exit 1
           fi
