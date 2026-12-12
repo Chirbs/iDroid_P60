@@ -15,14 +15,20 @@ import java.io.File;
 import java.io.FileNotFoundException;
 
 /**
- * The logs' archives (LogShare) to the app they are shared with: the files of cache/logs,
- * read-only, to an app the share's intent grants the one it names. Not exported.
+ * The logs' archives (LogShare) to the app they are shared with: the files of
+ * cache/<package>/logs, read-only, to an app the share's intent grants the one it names. Not
+ * exported.
  */
 public final class LogProvider extends ContentProvider {
     static final String AUTHORITY = "dev.idroid.panel.logs";
 
+    /**
+     * Where the archives are made. A copy of iDroid installed as another package of the same
+     * user id lives in the same user, and so the same cache: its own package's subdirectory, so
+     * that one copy's archives are not the other's to share.
+     */
     static File dir(Context c) {
-        return new File(c.getCacheDir(), "logs");
+        return new File(new File(c.getCacheDir(), c.getPackageName()), "logs");
     }
 
     static Uri uri(File f) {

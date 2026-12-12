@@ -49,6 +49,15 @@ final class Kernel {
         return shared != null ? shared : new File(home(c), "root");
     }
 
+    /**
+     * The libikernel.so this app executes: the one in its package. Not this app's files
+     * directory, which two copies of one user id share (they would find each other's ikernel,
+     * and the one an update shook under its feet).
+     */
+    static File ikernel(Context c) {
+        return new File(c.getApplicationInfo().nativeLibraryDir, "libikernel.so");
+    }
+
     /** Is the firmware's root file system in place (scripts/demo.sh puts it there)? */
     static boolean hasFirmware(Context c) {
         return new File(root(c), "sbin/launchd").exists();
@@ -73,9 +82,8 @@ final class Kernel {
         Integer override = overridePort(extra);
         int port = override != null ? override : freePorts(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
-        String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
-        cmd.add(ikernel);
+        cmd.add(ikernel(c).getPath());
         cmd.add("--root");
         cmd.add(root(c).getPath());
         cmd.add("--battery-socket");
@@ -143,7 +151,7 @@ final class Kernel {
             ExitReport.watch(c, process);
             panelPort = port;
             savePort(c, port);
-            Log.i(TAG, "booted: " + ikernel);
+            Log.i(TAG, "booted: " + ikernel(c));
             return State.RUNNING;
         } catch (IOException e) {
             return launchFailed(c, boot, "cannot start ikernel", e);
