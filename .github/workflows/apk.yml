@@ -197,7 +197,12 @@ jobs:
             exit 1
           fi
           # Every part is in it: build-apk.sh only warns about a missing one.
-          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          if grep '^build-apk.sh: no' build/apk.log; then
+            grep '^build-apk.sh: no' build/apk.log | while IFS= read -r line; do
+              echo "::error title=APK::$line"
+            done
+            exit 1
+          fi
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
