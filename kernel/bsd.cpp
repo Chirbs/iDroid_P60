@@ -161,6 +161,9 @@ Sys open_camera(int flags, uint8_t stream) {
   if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
     const int err = errno;
     close(fd);
+    // The stream's device is the app's: an open that does not reach it is the app not up, or
+    // its camera not running, and the daemon then has no frames to wait for at all.
+    ILOG(kPath, "camera: stream %u: no camera link (errno %d)", static_cast<unsigned>(stream), err);
     return Sys::fail(d::err(err));
   }
   ucred peer{};
@@ -180,6 +183,10 @@ Sys open_camera(int flags, uint8_t stream) {
     close(fd);
     return Sys::fail(d::err(err));
   }
+  // Which picture the daemon's capture graph asked for, and of which camera: its trap says
+  // 'Output can't be nil' with nothing before it in the log, and this says a stream was made
+  // (or, above, that none was).
+  ILOG(kPath, "camera: stream %u: a session with the app", static_cast<unsigned>(stream));
   return host(fd);
 }
 
