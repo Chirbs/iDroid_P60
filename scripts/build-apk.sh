@@ -38,25 +38,32 @@ if [ -n "$IDROID_FORK" ]; then
   PKG="${IDROID_PACKAGE:-dev.idroid.panel.fork}"
   LABEL="${IDROID_LABEL:-}"
   [ -n "$LABEL" ] || LABEL="iDroid Fork"
-  # Its own by default: two packages of one user id must be signed with one key, and a build of
-  # changed code is not (see docs/building.md: the iOS is moved into the copy's own directory
-  # instead, where no user id is shared).
-  SHARED="${IDROID_SHARED_USER_ID:-$PKG}"
 
   MANIFEST="$O/AndroidManifest.xml"
   RES="$O/res"
-  # The package name, the user id and the name in the launcher: the manifest's own words, and
-  # the two places the package name is spelled out inside it (the settings' task and the logs'
-  # authority, which the system keeps one per device).
+  # The package name and the name in the launcher: the manifest's own words, the places the
+  # package name is spelled out inside it (the settings' and the guide's tasks, and the logs'
+  # authority, which the system keeps one per device), and the components' classes, which are
+  # declared relative (".MainActivity"): the copy's Java is the project's, in dev.idroid.panel,
+  # whatever its package is, so they are written out in full. A copy is its own user, and has no
+  # android:sharedUserId to carry.
   sed -e "s/package=\"dev\.idroid\.panel\"/package=\"$PKG\"/" \
+      -e "s/android:name=\"\./android:name=\"dev.idroid.panel./g" \
       -e "s/android:label=\"iDroid\"/android:label=\"$LABEL\"/" \
       -e "s/dev\.idroid\.panel\.settings/$PKG.settings/" \
       -e "s/dev\.idroid\.panel\.logs/$PKG.logs/" \
       -e "s/dev\.idroid\.panel\.guide/$PKG.guide/" \
-      -e "s|android:sharedUserId=\"dev\.idroid\.panel\"|android:sharedUserId=\"$SHARED\"|" \
+      -e "s/dev\.idroid\.panel\.download/$PKG.download/g" \
+      -e "s/^ *android:sharedUserId=\"[^\"]*\">/    >/" \
+      -e "/<!-- sharedUserId: the app's user/,/fork-root.sh moves the iOS into it instead/d" \
+      -e "s/^ *android:targetPackage=\"dev\.idroid\.panel\"/    android:targetPackage=\"$PKG\"/" \
       app/AndroidManifest.xml > "$MANIFEST"
   grep -q "package=\"$PKG\"" "$MANIFEST" || { echo "build-apk.sh: the package name did not change"; exit 1; }
-  grep -q "sharedUserId=\"$SHARED\"" "$MANIFEST" || { echo "build-apk.sh: no shared user id"; exit 1; }
+  # A copy shares no user id with anything: another app's user id would make the two one installed
+  # set, and the copy is to stand on its own (its own iOS, its own key, its own directory).
+  if grep -q 'sharedUserId=' "$MANIFEST"; then
+    echo "build-apk.sh: the copy's manifest carries a shared user id"; exit 1
+  fi
   # The resources are the project's, but for the launcher's shortcut, which names the settings'
   # class by the package. Copied, so that aapt2 sees plain files.
   cp -R app/res "$RES"
@@ -188,10 +195,19 @@ fi
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
 (cd "$O" && zip -q base.apk assets/LICENSE)
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
-# One signing key for every build, so a new build installs over the last one.
-KS=build/debug.keystore
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
-  -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+# One signing key for every build, so a new build installs over the last one. The passwords are
+# IDROID_KEYSTORE_PASS and IDROID_KEY_PASS: a build made here with the passwords it was made with
+# installs over it, and a copy's key (scripts/fork-key.sh) is the same way. A phone's updates only
+# arrive over a package signed with the key that package has: keep the key, and its passwords.
+KS="${IDROID_KEYSTORE:-build/debug.keystore}"
+STOREPASS="${IDROID_KEYSTORE_PASS:-android}"
+KEYPASS="${IDROID_KEY_PASS:-$STOREPASS}"
+ALIAS="${IDROID_KEY_ALIAS:-debug}"
+if [ ! -f "$KS" ]; then
+  keytool -genkeypair -keystore "$KS" -storepass "$STOREPASS" -keypass "$KEYPASS" -alias "$ALIAS" \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
+fi
+"$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$STOREPASS" --key-pass "pass:$KEYPASS" \
+  --ks-key-alias "$ALIAS" --out "$O/idroid.apk" "$O/aligned.apk"
 ls -l "$O/idroid.apk"
 echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"

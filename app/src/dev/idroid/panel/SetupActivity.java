@@ -39,10 +39,8 @@ import java.util.Locale;
  */
 public final class SetupActivity extends Activity {
     private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
-    /** Opened from Settings to choose an iOS another copy has (SharedRoot): its firmware step. */
-    static final String EXTRA_SHARED_ROOT = "shared-root";
-    /** The same for this page's lifetime: the page is rebuilt on coming back to it. */
-    private boolean openedForSharedRoot;
+    /** Opened from Settings for the firmware step (and, where there is one, a shared iOS). */
+    static final String EXTRA_FIRMWARE = "firmware";
 
     private Ui ui;
     private int WHITE, GREY, GREEN, AMBER, RED, CARD;  // the palette (Ui), under the names the code reads
@@ -110,10 +108,7 @@ public final class SetupActivity extends Activity {
         setContentView(root);
 
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
-        else if (getIntent().getBooleanExtra(EXTRA_SHARED_ROOT, false)) {
-            openedForSharedRoot = true;
-            step = Step.FIRMWARE;
-        }
+        else if (getIntent().getBooleanExtra(EXTRA_FIRMWARE, false)) step = Step.FIRMWARE;
         else if (DownloadService.running()) step = Step.FIRMWARE;
         else if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) step = Step.BACKGROUND;
         else if (Setup.needsMacGuide(this)) step = Step.FIRST_BOOT;
@@ -451,9 +446,9 @@ public final class SetupActivity extends Activity {
     }
 
     /**
-     * Another copy of iDroid's iOS, already installed: choosing it takes no download, and no
-     * second 28 GB root. The copies are packages of one user (android:sharedUserId in both
-     * manifests), so the other one's directory is this one's to read.
+     * The iOS this app runs when it is not its own package's (SharedRoot): a build signed with
+     * the phone's app key, installed with its user id, runs the root the other has. A copy with
+     * a key of its own has no such root to name, and this says nothing at all.
      */
     private void sharedRootRow(boolean sharing) {
         if (sharing) {
@@ -465,16 +460,12 @@ public final class SetupActivity extends Activity {
             return;
         }
         java.util.List<File> others = SharedRoot.others(this);
-        if (others.isEmpty()) {
-            // Only where this page was opened for it (Settings): a copy whose own iOS is
-            // missing says why the row is not there, and the download after it is the way on.
-            if (openedForSharedRoot) text(body, getString(R.string.shared_root_missing), 15, RED);
-            return;
-        }
+        // An app with a user id of its own is alone in it: no other package's root to offer, and
+        // nothing to say about one (a copy is that, and its iOS is its own or a download away).
+        if (others.isEmpty()) return;
         text(body, getString(R.string.shared_root_body), 15, WHITE);
-        text(body, getString(R.string.shared_root_title), 15, WHITE);
         for (File root : others) {
-            button(body, root.getPath(), v -> {
+            button(body, getString(R.string.shared_root_use, root.getPath()), v -> {
                 if (!SharedRoot.configure(this, root)) return;
                 Setup.markDone(this);  // the other copy's guide has been through, and this ran it
                 go(Step.FIRST_BOOT);
@@ -501,12 +492,12 @@ public final class SetupActivity extends Activity {
         if (Kernel.hasFirmware(this)) {
             item(R.string.firmware_title, getString(R.string.firmware_installed), GREEN);
             if (SharedRoot.root(this) != null) sharedRootRow(true);
-            else if (openedForSharedRoot) sharedRootRow(false);
             return;
         }
         next.setEnabled(false);
-        // Before a download of ~11 GB and an unpacking of ~28 GB: an iOS already installed for
-        // another copy of iDroid on this phone, read through run-as (SharedRoot).
+        // Before a download of ~11 GB and an unpacking of ~28 GB: an iOS a build of this app with
+        // the phone's key may run instead (SharedRoot), which a copy with a key of its own never
+        // has, and then says nothing.
         sharedRootRow(false);
         String total = Setup.bytes(FirmwareDownload.total(this));
         Device device = Device.current(this);

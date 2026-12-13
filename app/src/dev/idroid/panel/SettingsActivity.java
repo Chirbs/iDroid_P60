@@ -247,7 +247,7 @@ public final class SettingsActivity extends Activity {
         // redone. In a task of its own, like the settings': leaving iOS's where it is.
         row(g, getString(R.string.settings_guide), getString(R.string.settings_guide_detail),
                 v -> startActivity(new android.content.Intent(this, SetupActivity.class)
-                        .putExtra(SetupActivity.EXTRA_SHARED_ROOT, true)
+                        .putExtra(SetupActivity.EXTRA_FIRMWARE, true)
                         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)));
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));

@@ -11,21 +11,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 /**
- * The iOS another copy of iDroid has set up: a build installed beside the project's own app
- * runs the root that is there already, rather than unpacking a second one (about 28 GB, and the
- * firmware again).
+ * Where this app's iOS is, when it is not where its own package put it.
  *
- * <p>Both packages are installed with `android:sharedUserId` of the project's own app, so the
- * system gives them one user: each sees the other's directory as its own files, and
- * {@link #root} is the other one's directory with `root` under it. `run-as` is not part of
- * this: it answers only the `shell` and `root` users, never an app
- * (system/core/run-as/run-as.cpp).
+ * <p>The ordinary case is a copy of the app built beside the official one (scripts/build-apk.sh,
+ * IDROID_FORK): its package name is its own, its key is its own, and so is its iOS, unpacked into
+ * its own directory by scripts/fork-root.sh. It shares nothing with any other app, and this file
+ * then has nothing to say: no pointer, and {@link #root} is null.
  *
- * <p>A shared user is one installed package set: both are signed with one key, and installing
- * either over the other, or removing one, removes them both (with the iOS). It is a way to run
- * a build of the project's own code beside a release made with the same key.
- *
- * <p>One iOS, one system at a time: both copies see the same Data volume and Home Screen.
+ * <p>The pointer is for the case where a build is signed with the key the app on the phone
+ * already has (a release of one's own), and both manifests carry the same `android:sharedUserId`:
+ * the system gives the two one user, each sees the other's directory as its own files, and
+ * {@link #others} names the roots that are there. `run-as` is not part of this: it answers only
+ * the `shell` and `root` users, never an app (system/core/run-as/run-as.cpp). That is one
+ * installed set, signed with one key; a copy with its own key does not take part in it.
  */
 final class SharedRoot {
     private static final String TAG = "iDroid";
@@ -89,10 +87,9 @@ final class SharedRoot {
 
     /**
      * The roots of the copies of iDroid this one may read: the data directories of the other
-     * packages installed with this app's user id (a shared user id is one user: the system gives
-     * them the same uid, and one of them asks the system for the other's directory). One that
-     * has no root yet is left out, and one whose directory the system does not open to this
-     * app, which is what a package installed with a user id of its own gets.
+     * packages installed with this app's user id. An app whose user id is its own (every copy
+     * built as another package is) has no other package in that set, so this is empty for it:
+     * nothing of another app is looked at, opened or waited for.
      */
     static java.util.List<File> others(Context c) {
         java.util.List<File> found = new java.util.ArrayList<>();

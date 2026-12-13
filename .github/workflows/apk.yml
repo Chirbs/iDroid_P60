@@ -173,12 +173,33 @@ jobs:
           python3 -m pip install --user --break-system-packages mako packaging pyyaml
           PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" scripts/build-gpu.sh driver
 
+      # The key a package is signed with is the one its updates must have: a build signed with a
+      # key made for the run installs over nothing, not even the build before it. So a copy's key
+      # is its own secret pair (scripts/fork-key.sh makes it): FORK_KEYSTORE (base64) and
+      # FORK_KEYSTORE_PASS, FORK_KEY_PASS is the same where unset. A fork run without them builds
+      # and says, in the annotation and in the artifact's name, that nothing installs over it.
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          FORK_KEYSTORE: ${{ secrets.FORK_KEYSTORE }}
+          FORK_PASS: ${{ secrets.FORK_KEYSTORE_PASS }}
+          FORK_KEY_PASS: ${{ secrets.FORK_KEY_PASS }}
+          FORK: ${{ inputs.fork && '1' || '' }}
         run: |
           mkdir -p build
-          if [ -n "$KEYSTORE" ]; then
+          if [ -n "$FORK" ]; then
+            if [ -n "$FORK_KEYSTORE" ]; then
+              echo "$FORK_KEYSTORE" | base64 --decode > build/fork.keystore
+              { echo "IDROID_KEYSTORE=build/fork.keystore"
+                echo "IDROID_KEYSTORE_PASS=$FORK_PASS"
+                echo "IDROID_KEY_PASS=${FORK_KEY_PASS:-$FORK_PASS}"
+                echo "IDROID_KEY_ALIAS=${FORK_KEY_ALIAS:-fork}"
+              } >> "$GITHUB_ENV"
+            else
+              echo "::warning::no FORK_KEYSTORE secret: this build installs over no other (scripts/fork-key.sh)"
+              echo "ephemeral" > build/fork-key.txt
+            fi
+          elif [ -n "$KEYSTORE" ]; then
             echo "$KEYSTORE" | base64 --decode > build/debug.keystore
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
@@ -215,6 +236,8 @@ jobs:
           fi
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
+          # A copy signed with a key made for this run is named so: it installs over nothing.
+          [ ! -f build/fork-key.txt ] || NAME="$NAME-noupdate"
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
           (cd out && shasum -a 256 "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
