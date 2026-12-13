@@ -118,6 +118,15 @@ if [ "$TARGET" = local ] && [ ! -x build/host/regiontest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/regiontest.cpp -o build/host/regiontest
 fi
+# Exercise the native Linux workqueue and its guest upcall, with no firmware.
+if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
+  sources=
+  for src in kernel/*.cpp; do
+    [ "$src" = kernel/main.cpp ] || sources="$sources $src"
+  done
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -fno-stack-protector -static \
+    tests/host/workqtest.cpp kernel/entry.S $sources -o build/host/workqtest
+fi
 [ "$1" = build ] && exit 0
 if [ "$TARGET" = local ]; then
   . scripts/device.sh
@@ -139,6 +148,7 @@ if [ "$TARGET" = local ]; then
   build/host/iosurfacetest
   build/host/plainformtest
   build/host/regiontest
+  build/host/workqtest
   exec build/host/locktest
 fi
 adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host/waittest build/host/socktest build/host/stattest build/host/xattrtest build/host/torchtest build/host/fileporttest build/host/machotest build/host/msgtest build/host/memobjtest build/host/iokittest build/host/signtest build/host/framehinttest build/host/iosurfacetest build/host/plainformtest build/host/regiontest /data/local/tmp/idroid/ >/dev/null

@@ -112,6 +112,14 @@
     <string name="notification_title_install">Preparing the iOS firmware</string>
     <string name="firmware_delete">Delete the download</string>
 
+    <string name="notice_title">Expect a slow iPhone</string>
+    <string name="notice_banner_title">This device is below what iDroid recommends</string>
+    <string name="notice_banner_body">iOS will start and can be used, but it will be slow in places. That is expected on this device.</string>
+    <string name="notice_cpu">iOS draws on the processor instead of the GPU: animations and scrolling will stutter, and some screens or apps may not draw correctly.</string>
+    <string name="notice_memory">%1$s. 8 GB is recommended: apps may close when several are open, and Android may stop iOS when memory runs low.</string>
+    <string name="notice_expected">These are expected on this device, not bugs. If you report a problem, mention the device\'s model and memory, so that a real bug can be told apart from them.</string>
+    <string name="notice_continue">I understand</string>
+
     <string name="first_boot_title">The first start</string>
     <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that stops iOS.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
     <string name="first_boot_body_mac">The first start of macOS boots to LoginWindow and builds the desktop session. That takes <b>about a minute</b>. Later starts are faster.\n\n• Sign in at LoginWindow with account <b>darwin</b> and initial password <b>darwin</b>.\n• Tap the floating <b>⌨</b> button in the bottom-right corner to open the Android keyboard and Mac modifier bar.\n• The screen acts as a relative trackpad: move one finger to steer the pointer, tap to click, hold still for half a second then slide to drag a window by its title bar, and use two fingers to right-click or scroll.\n• Keep iDroid open and the screen on. Better plugged in: it works the processor hard.</string>
@@ -166,9 +174,13 @@
     <string name="settings_watch_charger_on">Charges with this phone, and shows Nightstand mode when left alone</string>
     <string name="settings_watch_charger_off">On the wrist, running on its battery</string>
     <string name="settings_device_busy">A firmware is being downloaded or installed. Pause it or let it finish first.</string>
-    <string name="settings_cap60">Limit to 60 Hz</string>
-    <string name="settings_cap60_on">Draws up to 60 frames a second: steadier motion and less battery use</string>
-    <string name="settings_cap60_off">Draws as fast as this screen refreshes, up to %1$d Hz</string>
+    <string name="settings_refresh">Refresh rate</string>
+    <string name="settings_refresh_auto">Auto</string>
+    <string name="settings_refresh_auto_detail">Auto: draws as fast as this screen refreshes</string>
+    <string name="settings_refresh_60">60 Hz</string>
+    <string name="settings_refresh_60_detail">60 Hz: steadier motion and less battery use</string>
+    <string name="settings_refresh_30">30 Hz (low-end devices)</string>
+    <string name="settings_refresh_30_detail">30 Hz: the least work for a slow processor</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
@@ -243,4 +255,7 @@
     <string name="shared_root_use">Run the iOS at %1$s</string>
     <string name="settings_guide">Setup guide</string>
     <string name="settings_guide_detail">The firmware, the permissions and the first start</string>
+    <string name="running_channel">System running</string>
+    <string name="running_title">iOS is running</string>
+    <string name="running_text">Kept running in the background, so its notifications and timers go on.</string>
 </resources>

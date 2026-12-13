@@ -31,6 +31,7 @@
 #include "ipc.h"
 #include "log.h"
 #include "path.h"
+#include "proc.h"
 #include "shm.h"
 #include "signals.h"
 #include "shm.h"
@@ -512,6 +513,13 @@ void add_virtual_services() {
   hid.chain = {"IOHIDResource", "IOService", "IORegistryEntry", "OSObject"};
   publish(std::move(hid));
 
+  if (identity::mac()) {
+    Node disk;
+    disk.name = disk.cls = "IOBlockStorageDriver";
+    disk.chain = {"IOBlockStorageDriver", "IOService", "IORegistryEntry", "OSObject"};
+    publish(std::move(disk));
+  }
+
   // Metal looks up the guest driver bundle on an IOAcceleratorES service.
   if (!gpu::present()) return;
   auto str = [](const char* s) {
@@ -897,6 +905,24 @@ void read_battery(Value& props) {
 
 const Value& node_properties(int node, Value& snapshot) {
   const Value& props = g_nodes[node].props;
+  if (g_nodes[node].cls == "IOBlockStorageDriver") {
+    auto& io = proc::transfers();
+    Value stats;
+    stats.t = Value::kDict;
+    auto counter = [&](const char* key, uint64_t value) {
+      Value v;
+      v.t = Value::kNumber;
+      v.num = value;
+      stats.dict.emplace_back(key, std::move(v));
+    };
+    counter("Operations (Read)", io.reads.load());
+    counter("Operations (Write)", io.writes.load());
+    counter("Bytes (Read)", io.read_bytes.load());
+    counter("Bytes (Write)", io.written_bytes.load());
+    snapshot = props;
+    snapshot.dict.emplace_back("Statistics", std::move(stats));
+    return snapshot;
+  }
   if (node != g_battery) return props;
   snapshot = props;
   read_battery(snapshot);
@@ -1249,7 +1275,7 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
     uint64_t tail_rows = 0;
     const bool valid_layout =
         w && h && w <= 8192 && h <= 8192 && (rgba16f || lay.bytes_per_element == 4) &&
-        lay.plane_count == 0 && lay.element_width == 1 && lay.element_height == 1 &&
+        lay.plane_count == 0 && lay.offset == 0 && lay.element_width == 1 && lay.element_height == 1 &&
         lay.bytes_per_row >= row_bytes &&
         !__builtin_mul_overflow(uint64_t{h - 1}, lay.bytes_per_row, &tail_rows) &&
         tail_rows <= lay.alloc_size && row_bytes <= lay.alloc_size - tail_rows;
@@ -2271,6 +2297,7 @@ bool surface_props(const std::string& ser, iosurface::Props* p) {
   p->width = num_of(d, "IOSurfaceWidth");
   p->height = num_of(d, "IOSurfaceHeight");
   p->bytes_per_row = num_of(d, "IOSurfaceBytesPerRow");
+  p->offset = num_of(d, "IOSurfaceOffset");
   p->alloc_size = num_of(d, "IOSurfaceAllocSize");
   p->pixel_format = static_cast<uint32_t>(num_of(d, "IOSurfacePixelFormat"));
   p->cache_mode = static_cast<uint32_t>(num_of(d, "IOSurfaceCacheMode"));
@@ -2283,6 +2310,10 @@ bool surface_props(const std::string& ser, iosurface::Props* p) {
       iosurface::Plane& o = p->planes[p->plane_count++];
       o.width = num_of(pl, "IOSurfacePlaneWidth");
       o.height = num_of(pl, "IOSurfacePlaneHeight");
+      if (const Value* bv = pl.get("IOSurfacePlaneBase"); bv && bv->t == Value::kNumber) {
+        o.base = bv->integer();
+        o.has_base = true;
+      }
       o.offset = num_of(pl, "IOSurfacePlaneOffset");
       o.bytes_per_row = num_of(pl, "IOSurfacePlaneBytesPerRow");
       o.size = num_of(pl, "IOSurfacePlaneSize");
@@ -2579,8 +2610,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
     }
     case 2811: case 2878: case 2888: {  // get_properties (XML), _bin, _bin_buf(buf, bufsize)
       if (!need_node()) return true;
-      Value all = g_nodes[node].props;
-      if (node == g_battery) read_battery(all);
+      Value snapshot;
+      Value all = node_properties(node, snapshot);
       if (all.t != Value::kDict) all.t = Value::kDict;
       std::vector<uint8_t> bytes;
       if (rq.id == 2811) {
