@@ -78,6 +78,23 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             applyRate(effectiveHz(saver));
         }
     };
+    /**
+     * How hot the phone is, as Android reports it, and whether the rate was given up for it.
+     * A guest pacing at 120 Hz keeps four cores and the GPU busy enough that a phone in the
+     * hand reaches PowerManager's SEVERE, where Android itself throttles the whole system: the
+     * frames then come out late and uneven whatever the panel is asked for. Giving up half the
+     * rate there hands the cores and the GPU the headroom to keep the frames on time, and the
+     * panel falls back to the guest's own rate as the phone cools.
+     */
+    private boolean hot;          // Android's thermal status is SEVERE or worse
+    private boolean cooledRate;   // the rate in force is the cooled one
+    private final android.os.PowerManager.OnThermalStatusChangedListener heatListener = status -> {
+        hot = status >= android.os.PowerManager.THERMAL_STATUS_SEVERE;
+        if (hot != cooledRate) {
+            cooledRate = hot;
+            applyRate(effectiveHz(saverOn));
+        }
+    };
     private final float defaultAspect;
     /**
      * A watch: its panel is small, as a watch's is, with round corners, in a case (WatchCase).
@@ -237,6 +254,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         super.onAttachedToWindow();
         getContext().getContentResolver().registerContentObserver(
                 Settings.Global.getUriFor("low_power"), false, saverObserver);
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            android.os.PowerManager pm = getContext().getSystemService(android.os.PowerManager.class);
+            if (pm != null) {
+                hot = pm.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_SEVERE;
+                cooledRate = hot;
+                pm.addThermalStatusListener(getContext().getMainExecutor(), heatListener);
+            }
+        }
         int hz = requestedHz;
         if (hz > 0) onRefreshRate(hz);
     }
@@ -244,6 +269,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     protected void onDetachedFromWindow() {
         getContext().getContentResolver().unregisterContentObserver(saverObserver);
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            android.os.PowerManager pm = getContext().getSystemService(android.os.PowerManager.class);
+            if (pm != null) pm.removeThermalStatusListener(heatListener);
+        }
         super.onDetachedFromWindow();
     }
 
@@ -979,12 +1008,21 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return pm != null && pm.isPowerSaveMode();
     }
 
-    /** The rate to ask for now: `requestedHz`, capped at the saver rate (60 Hz) under saver. */
+    /**
+     * The rate to ask for now: `requestedHz`, capped at the saver rate (60 Hz) under saver, and
+     * halved where the phone is SEVERE hot or worse (see heatListener). 120 becomes 60 and 60
+     * becomes 30; the guest's own beat stays what --refresh fixed at boot, this is only what
+     * the panel and the layer are asked for.
+     */
     private int effectiveHz(boolean saver) {
-        if (!saver) return requestedHz;
-        int hz = Math.round(Gpu.allowedRate(getContext(), true));
-        if (hz < 10) hz = 60;
-        return requestedHz > 0 ? Math.min(hz, requestedHz) : hz;
+        int hz = requestedHz;
+        if (saver) {
+            int allowed = Math.round(Gpu.allowedRate(getContext(), true));
+            if (allowed < 10) allowed = 60;
+            hz = hz > 0 ? Math.min(allowed, hz) : allowed;
+        }
+        if (hot && hz > 0) hz = Math.max(30, hz / 2);
+        return hz;
     }
 
     /** Asks for the rate the display allows now. Any thread. */

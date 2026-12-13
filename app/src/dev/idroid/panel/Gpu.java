@@ -390,9 +390,18 @@ final class Gpu {
             Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                     "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
         }
-        Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1",
-                "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
-                "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+        // A pipeline the translator refuses is a picture that never appears: WebKit's
+        // GPUExtension aborts ("Metal failed to build render pipeline", which a search page
+        // shows as a spinner that never ends) and Camera's second-plane blend leaves the
+        // viewfinder black or the recording crash. The host says which pipeline and which
+        // format cause, once per pipeline rather than per frame: the one line that explains a
+        // black rectangle belongs in gpu-host.log, not inferred from the rectangle.
+        Collections.addAll(o, "--guest-env", "REIMS_VGPU_LOG=warn");
+        Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1");
+        // One per call, not "--guest-env" repeated inside one: each value is a separate option,
+        // and a wrong pairing gives the guest an environment of "--guest-env" for a name.
+        Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
+        Collections.addAll(o, "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
