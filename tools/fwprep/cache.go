@@ -50,6 +50,11 @@ type codePatch struct {
 
 func branch(from, to uint64) uint32 { return 0x14000000 | uint32(((to-from)>>2)&0x3FFFFFF) }
 
+// cbz64 is `cbz xN, to` at from (to within 1 MiB).
+func cbz64(from uint64, n uint32, to uint64) uint32 {
+	return 0xB4000000 | uint32(((to-from)>>2)&0x7FFFF)<<5 | n&0x1F
+}
+
 // Code patches, by unslid address (a patch already made is left; expect, where given, is
 // what must be there otherwise). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
@@ -62,6 +67,17 @@ var codePatches = []codePatch{
 	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	// PencilKit: +[PKMetalResourceHandler sharedResourceHandlerWithDevice:] makes a handler
+	// even for a nil device, and the handler's block then builds its compute pipelines from
+	// functions a nil device never made: Metal aborts on "computeFunction must not be nil".
+	// Without a GPU that is every app that shows PencilKit's canvas: opening a picture in
+	// Files (Preview's markup) ends the app. The method is objc_direct: callers bl to it
+	// with no selector, so x0 is the class and x1 the device (it retains x1, then
+	// objc_opt_self's x0). Its pacibsp (a no-op with the keys off) becomes
+	// cbz x1 to -[PKSelectionView editingInteractionConfiguration], whose body is
+	// mov x0, #0; ret: no device, no handler. A device goes on as before, so where the GPU's
+	// host runs nothing is put back.
+	{0x1CADFADFC, []uint32{0xD503237F}, []uint32{cbz64(0x1CADFADFC, 1, 0x1CAE33654)}},
 }
 
 var le = binary.LittleEndian
@@ -619,12 +635,15 @@ type Options struct {
 // installs the firmware). Elsewhere (a Mac preparing a cache for a device) they are the
 // defaults, which suit a host with every feature.
 func HostOptions() Options {
-	// The phone's build is GOOS=android, which "linux" does not match: NoPauth looks for
-	// both. Ldar is left as it was, so that this changes nothing on a phone with PAuth.
-	linux := runtime.GOOS == "linux" || runtime.GOOS == "android"
+	return hostOptions(runtime.GOOS, runtime.GOARCH, hostHWCap)
+}
+
+func hostOptions(goos, goarch string, hwcap func(uint64) bool) Options {
+	linux := goos == "linux" || goos == "android"
+	arm64 := goarch == "arm64"
 	return Options{
-		Ldar:    runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && !hostHWCap(hwcapLRCPC),
-		NoPauth: linux && runtime.GOARCH == "arm64" && !hostHWCap(hwcapPACA),
+		Ldar:    linux && arm64 && !hwcap(hwcapLRCPC),
+		NoPauth: linux && arm64 && !hwcap(hwcapPACA),
 	}
 }
 
@@ -648,6 +667,19 @@ func hostHWCap(bit uint64) bool {
 	return true
 }
 
+// An install can leave these out before unpacking. The standalone cache command
+// also accepts a directory that already contains them.
+func discardCacheFile(name string) bool {
+	if !strings.HasPrefix(name, "dyld_shared_cache_arm64e") {
+		return false
+	}
+	switch filepath.Ext(name) {
+	case ".atlas", ".symbols", ".map":
+		return true
+	}
+	return false
+}
+
 // prepareCache prepares the cache files in dir in place and deletes what the device has no
 // use for (the symbols, the atlas).
 func prepareCache(dir string, o Options, progress func(done, total int)) error {
@@ -659,12 +691,11 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	sort.Strings(all)
 	var files []string
 	for _, p := range all {
-		switch filepath.Ext(p) {
-		case ".atlas", ".symbols", ".map":
+		if discardCacheFile(filepath.Base(p)) {
 			if err := os.Remove(p); err != nil {
 				return err
 			}
-		default:
+		} else {
 			files = append(files, p)
 		}
 	}
@@ -679,7 +710,7 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 		go func() {
 			defer wg.Done()
 			for p := range next {
-				err := prepareCacheFile(p, o)
+				err := prepareCacheFile(p, o, true)
 				mu.Lock()
 				if err != nil && failure == nil {
 					failure = fmt.Errorf("%s: %w", filepath.Base(p), err)
@@ -703,7 +734,10 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	return saveRestoreFiles(dir)
 }
 
-func prepareCacheFile(path string, o Options) error {
+// The standalone cache command knows the UUID before any worker starts. During
+// install a subcache may be unpacked before the main file, so leave the small
+// UUID-dependent patch list for patchCache once all files are present.
+func prepareCacheFile(path string, o Options, patch bool) error {
 	return mapFile(path, func(b []byte) error {
 		if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 			return nil
@@ -730,7 +764,9 @@ func prepareCacheFile(path string, o Options) error {
 				rewriteCode(b, m, o)
 			}
 		}
-		_, err = applyCodePatches(b)
+		if patch {
+			_, err = applyCodePatches(b)
+		}
 		return err
 	})
 }

@@ -21,8 +21,9 @@ namespace {
 // What the test's hint service is: its cap, the sessions it takes, and this process's threads.
 struct Fake {
   std::vector<int32_t> threads;
-  std::vector<int32_t> workers;        // the library's threads among them
-  std::vector<int32_t> frame_workers;  // the library's whose work is a frame's (the window's, a queue's)
+  std::vector<int32_t> workers;  // the library's background threads among them
+  std::vector<int32_t> window;   // the library's window thread among them
+  std::vector<int32_t> frame;    // the other frame-critical pipeline threads among them
   int32_t self = 0;
   int64_t now = 0;
   int cap = 0;                                        // 0: no advertised limit
@@ -40,20 +41,14 @@ Fake* g;
 std::vector<int32_t> seam_threads() { ++g->scans; return g->threads; }
 int64_t seam_now() { return g->now; }
 int32_t seam_self() { return g->self; }
-bool seam_library_thread(int32_t tid) {
+FrameHint::ThreadKind seam_thread_kind(int32_t tid) {
+  for (int32_t window : g->window)
+    if (window == tid) return FrameHint::ThreadKind::kWindow;
+  for (int32_t frame : g->frame)
+    if (frame == tid) return FrameHint::ThreadKind::kFrame;
   for (int32_t worker : g->workers)
-    if (worker == tid) return true;
-  return false;
-}
-bool seam_frame_worker(int32_t tid) {
-  for (int32_t worker : g->frame_workers)
-    if (worker == tid) return true;
-  return false;
-}
-// Of the test's library threads, the compile pool's: `workers` less `frame_workers` (the real
-// one names them by the thread's comm, which a test's threads do not have).
-bool seam_pool_thread(int32_t tid) {
-  return seam_library_thread(tid) && !seam_frame_worker(tid);
+    if (worker == tid) return FrameHint::ThreadKind::kLibrary;
+  return FrameHint::ThreadKind::kHost;
 }
 void* seam_create(void*, const int32_t* tids, size_t size, int64_t) {
   ++g->creates;
@@ -85,7 +80,7 @@ FrameHint::Seams test_seams() {
   seams.threads = seam_threads;
   seams.now = seam_now;
   seams.self = seam_self;
-  seams.library_thread = seam_library_thread;
+  seams.thread_kind = seam_thread_kind;
   seams.create = seam_create;
   seams.update_target = seam_update_target;
   seams.report = seam_report;
@@ -142,10 +137,29 @@ void test_cap_after_refusal() {
   for (int32_t tid = 101; tid <= 146; ++tid) fake.threads.push_back(tid);
   FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
-  check(fake.asked == std::vector<size_t>({46, 5}), "try the advertised five after all 46 were refused");
+  check(fake.asked == std::vector<size_t>({32, 5}),
+        "try the advertised five after 32 of the 46 were refused");
   check(fake.made.size() == 2 && fake.made[1].size() == 5 && fake.made[1][0] == 130,
         "and takes the thread reporting the frame first");
   check(logged("refused") == 0, "no final refusal");
+}
+
+void test_thread_cap() {
+  Fake fake;
+  g = &fake;
+  fake.self = 130;
+  for (int32_t tid = 101; tid <= 145; ++tid) fake.threads.push_back(tid);  // 45 threads, none refused
+  FrameHint hint(seam_say, test_seams(), &fake);
+  second(hint);
+  check(fake.asked == std::vector<size_t>({32}), "never more than 32 ids are handed over");
+  check(fake.made[0].size() == 32 && fake.made[0][0] == 130 && fake.made[0].back() == 132,
+        "over the cap, the preferred threads truncated: the reporter's first, then the host's in order");
+  check(logged("takes 32 of the 45 threads") == 1, "one line for the truncated session");
+  for (int32_t tid = 146; tid <= 150; ++tid) fake.threads.push_back(tid);
+  second(hint);
+  second(hint);
+  check(fake.sets == 1 && fake.set_to[0].size() == 32,
+        "a grown set is still capped at 32 through setThreads");
 }
 
 void test_refused_then_smaller() {
@@ -168,13 +182,16 @@ void test_no_retry_while_threads_stand() {
   Fake fake;
   g = &fake;
   fake.refuse_above = 5;
+  // Two of the ten are the library's compile pool: the session is asked for the eight that are
+  // a frame's, and the platform's five is what is taken (`frame_threads`).
+  fake.workers = {109, 110};
   for (int32_t tid = 101; tid <= 110; ++tid) fake.threads.push_back(tid);
   FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
   const int creates = fake.creates;
   for (int i = 0; i < 20; ++i) second(hint);
   check(fake.creates == creates && fake.sets == 0, "the session is not asked for again");
-  check(logged("takes 5 of the 10 threads") == 1, "and no line is written again");
+  check(logged("takes 4 of the 10 threads") == 1, "and no line is written again");
 }
 
 void test_all_refused_is_not_retried() {
@@ -200,26 +217,33 @@ void test_all_refused_is_not_retried() {
 void test_growth_after_a_session() {
   Fake fake;
   g = &fake;
-  fake.cap = 5;
-  fake.refuse_above = 5;
-  fake.workers = {201, 202, 203, 301};
+  fake.workers = {202, 203, 301};  // the compile pool's: 201 is the window's, which is a frame's
+  fake.window = {201};
   fake.threads = {101, 102, 103, 201, 202, 203, 301};
   FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
-  check(fake.made.size() == 2 && fake.made[1] == std::vector<int32_t>({101, 102, 103, 201, 202}),
-        "the host's threads come before the library's workers");
+  check(fake.made.size() == 1 &&
+            fake.made[0] == std::vector<int32_t>({101, 102, 103, 201}),
+        "the session is the process's frame threads, the pool's left out");
   fake.threads = {101, 102, 103, 104, 105, 201, 202, 203, 301};
   second(hint);
   second(hint);
-  check(fake.creates == 2 && fake.closes == 0, "the session is changed in place");
-  check(fake.sets == 2 && fake.set_to[0] == fake.threads &&
-        fake.set_to[1] == std::vector<int32_t>({101, 102, 103, 104, 105}),
-        "and takes the new threads ahead of the workers");
-  fake.refuse_above = 10;
-  fake.threads.push_back(302);
+  check(fake.creates == 1 && fake.closes == 0, "the session is changed in place");
+  check(fake.sets == 1 && fake.set_to[0] == std::vector<int32_t>({101, 102, 103, 104, 105, 201}),
+        "and takes the new threads");
+  fake.workers.push_back(302);
+  fake.threads.push_back(302);  // another pool thread: nothing of the session's changes
   second(hint);
   second(hint);
-  check(fake.sets == 3 && fake.set_to.back() == fake.threads, "a changed set can grow past the old fallback");
+  second(hint);
+  check(fake.creates == 1, "a pool thread joining starts nothing");
+  fake.threads = {101, 102, 103, 104, 105, 106, 201, 202, 203, 301, 302};
+  second(hint);
+  second(hint);
+  second(hint);
+  check(fake.sets == 2 && fake.set_to.back() ==
+                              std::vector<int32_t>({101, 102, 103, 104, 105, 106, 201}),
+        "a changed set can grow past what the session had");
 }
 
 void test_recreate_without_set_threads() {
@@ -241,41 +265,61 @@ void test_recreate_without_set_threads() {
         "without setThreads, recreate with the new full set");
 }
 
-// The library's compile pool wakes per pipeline, not per frame: a session over everything is
-// what a build without setThreads (Android 12) refuses, and a refusal leaves no hint at all.
+void test_frame_threads_prioritized() {
+  Fake fake;
+  g = &fake;
+  fake.self = 950;
+  fake.cap = 5;
+  fake.refuse_above = 5;
+  fake.workers = {901, 902, 903, 904};  // the library's background (compile) threads
+  fake.window = {915};                  // reims-vgpu.wind, last in TID order
+  fake.frame = {911, 912, 913, 914};    // m2v-submit, m2v-complete, gpu-service, display-link
+  fake.threads = {950, 901, 911, 101, 902, 912, 102, 903, 913, 103, 904, 914, 104, 105, 915, 106};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  second(hint);
+  check(fake.asked == std::vector<size_t>({12, 5}),
+        "a capped hint session falls back to five threads (the pool's four are not asked for)");
+  check(fake.made.size() == 2 &&
+            fake.made[1] == std::vector<int32_t>({950, 915, 911, 912, 913}),
+        "the window thread is taken ahead of the other frame threads, host threads and workers");
+}
+
+// The library's compile pool wakes per pipeline, not per frame: a session over every thread
+// is what a build without setThreads (Android 12) refuses, and a refusal leaves no hint at
+// all (gpu-host.log: "the session of 32 threads was refused").
 void test_compile_pool_is_no_frame_thread() {
   Fake fake;
   g = &fake;
   fake.self = 101;
+  fake.workers = {201, 202};                  // both of the pool's
   fake.threads = {101, 102, 201, 202};
-  fake.workers = {201, 202};  // both of the pool's
-  auto seams = test_seams();
-  seams.pool_thread = seam_pool_thread;
-  FrameHint hint(seam_say, seams, &fake);
+  FrameHint hint(seam_say, test_seams(), &fake);
   second(hint);
   check(fake.asked == std::vector<size_t>({2}),
         "the pool's threads are not asked for: the session takes this process's own");
   check(fake.made.size() == 1 && fake.made[0] == std::vector<int32_t>({101, 102}),
         "and the thread reporting the frame is among them");
-  // A worker that is a frame's (the window's, a queue's) stays in the session.
+  // A worker that is a frame's (the window's) stays in the session.
+  fake.window = {203};
   fake.threads = {101, 102, 201, 202, 203};
-  fake.frame_workers = {203};
   second(hint);
   second(hint);
   check(fake.sets == 1 && fake.set_to[0] == std::vector<int32_t>({101, 102, 203}),
-        "the library's frame workers are kept, its pool's left out");
+        "the library's frame threads are kept, its pool's left out");
 }
 
 }  // namespace
 
 int main() {
   test_frame_policy();
+  test_thread_cap();
   test_cap_after_refusal();
   test_refused_then_smaller();
   test_no_retry_while_threads_stand();
   test_all_refused_is_not_retried();
   test_growth_after_a_session();
   test_recreate_without_set_threads();
+  test_frame_threads_prioritized();
   test_compile_pool_is_no_frame_thread();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
