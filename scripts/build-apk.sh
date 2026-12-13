@@ -64,13 +64,21 @@ if [ -n "$IDROID_FORK" ]; then
   if grep -q 'sharedUserId=' "$MANIFEST"; then
     echo "build-apk.sh: the copy's manifest carries a shared user id"; exit 1
   fi
-  # The resources are the project's, but for the launcher's shortcut, which names the settings'
-  # class by the package. Copied, so that aapt2 sees plain files.
+  # The resources are the project's, but for the launcher's shortcut: its intent names the
+  # package it starts in, and the class, which is the project's (the copy's Java is, whatever
+  # its package is). Copied, so that aapt2 sees plain files.
   cp -R app/res "$RES"
   sed -e "s|android:targetPackage=\"dev\.idroid\.panel\"|android:targetPackage=\"$PKG\"|" \
-      -e "s|android:targetClass=\"dev\.idroid\.panel\.|android:targetClass=\"$PKG.|" \
       app/res/xml/shortcuts.xml > "$RES/xml/shortcuts.xml"
-  echo "build-apk.sh: a copy of its own: $PKG, \"$LABEL\", user id $SHARED"
+  echo "build-apk.sh: a copy of its own: $PKG, \"$LABEL\", its own user id"
+  # The system starts a shortcut's class by name: a class the package does not have is a
+  # shortcut that dies on the tap ("app is not installed"). Both names are in the built APK,
+  # and both are checked there.
+  for frame in "$MANIFEST" "$RES/xml/shortcuts.xml"; do
+    if grep -q 'targetClass="dev\.idroid\.panel\.' "$frame"; then
+      echo "build-apk.sh: $frame starts a class the copy does not have"; exit 1
+    fi
+  done
 fi
 "$BT/aapt2" compile --dir "$RES" -o "$O/res.zip"
 "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest "$MANIFEST" --java "$O/gen" \
