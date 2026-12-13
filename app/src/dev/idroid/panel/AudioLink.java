@@ -104,9 +104,9 @@ final class AudioLink {
                     in.readFully(samples);
                     framesIn += samples.length / frame;
                     for (int i = 0; i < samples.length; i += 2) {
-                        int s = (short) ((samples[i] & 0xff) | (samples[i + 1] << 8));
-                        int a = s < 0 ? -s : s;
-                        if (a > peak) peak = a;
+                        int sample = (short) ((samples[i] & 0xff) | (samples[i + 1] << 8));
+                        int level16 = sample < 0 ? -sample : sample;
+                        if (level16 > peak) peak = level16;
                     }
                     int ahead = written - track.getPlaybackHeadPosition();
                     if (ahead <= 0) {

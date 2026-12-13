@@ -696,14 +696,14 @@ public final class MainActivity extends Activity {
     private void noteVolume(String why) {
         android.media.AudioManager a = audio;
         if (a == null) return;
-        android.media.AudioDeviceInfo out = null;
-        for (android.media.AudioDeviceInfo d : a.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS))
-            if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) out = d;
+        android.media.AudioDeviceInfo[] outputs = a.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS);
+        android.media.AudioDeviceInfo speaker = null;
+        for (android.media.AudioDeviceInfo d : outputs)
+            if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) speaker = d;
         android.util.Log.i("iDroidAudio", why + ": iOS " + guestVolume + ", media "
                 + a.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) + "/" + maxVolume
                 + ", ringer " + (a.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL ? "normal" : "silent")
-                + ", speaker " + (out != null) + ", favourite " + a.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).length
-                + " outputs");
+                + ", speaker " + (speaker != null) + ", " + outputs.length + " outputs");
     }
 
     @Override
