@@ -1384,8 +1384,18 @@ void* show_swaps(void*) {
           // (And one the GPU's host shows itself is read once it stands still, by a client
           // of the panel link that takes those: a tool's screenshot.)
           settle = false;
+          // The GPU's host showed the last swap and nothing has come since: its picture has
+          // stood still long enough to be whole, and is the app's to read once. After this a
+          // change is no longer one of those the host shows, or a frame that draws on the
+          // processor behind it would wait this 100 ms out on every frame (a CPU boot then
+          // showed 3-4 frames a second against 60).
+          if (g_front_on_host.exchange(false)) {
+            hold.unlock();
+            hostlink::changed(true);
+            hold.lock();
+          }
           hold.unlock();
-          hostlink::changed(g_front_on_host.load());
+          hostlink::changed();
           hold.lock();
         }
       }
@@ -1405,6 +1415,11 @@ void* show_swaps(void*) {
     bool copied = false;
     if (swap.surface) present(swap.id, swap.surface, true, &copied, swap.queued_ns);
     if (swap.held) iosurface::unhold(swap.surface);
+    // The GPU's host showed this one, and the panel link's clients read the surface it left
+    // as well, so the surface still shows this picture: from here on a change is one of those
+    // this process's clients do not take. Cleared by the next swap, or by the settle below,
+    // whichever comes first: the surface is not read on the host forever.
+    g_front_on_host.store(true);
     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ns / 1000000);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);

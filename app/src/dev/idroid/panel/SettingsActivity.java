@@ -234,7 +234,19 @@ public final class SettingsActivity extends Activity {
         Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this);
         LinearLayout rate = group(null);
         row(rate, getString(R.string.settings_refresh), getString(refresh.detail), v -> chooseRefreshMode(refresh));
-        ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
+        // A limit the screen cannot reach is not a limit: Android's peak_refresh_rate caps the
+        // panel, and --refresh then asks for something the display never gives, which looks
+        // like the setting did nothing. Say which rate it really is.
+        if (refresh.hz > 0) {
+            int allowed = Math.round(Gpu.allowedRate(this, false));
+            if (allowed >= 10 && allowed < refresh.hz) {
+                ui.footer(rate, getString(R.string.settings_refresh_capped, refresh.hz, allowed));
+            } else {
+                ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
+            }
+        } else {
+            ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
+        }
         if (Gpu.carriesTurnip(this)) {
             Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
             LinearLayout gpu = group(null);
