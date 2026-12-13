@@ -65,7 +65,7 @@ final class LogShare {
 
     /** The share sheet, for an archive collect made. */
     static void share(Activity a, File zip) {
-        android.net.Uri uri = LogProvider.uri(zip);
+        android.net.Uri uri = LogProvider.uri(a, zip);
         Intent send = new Intent(Intent.ACTION_SEND)
                 .setType("application/zip")
                 .putExtra(Intent.EXTRA_STREAM, uri)

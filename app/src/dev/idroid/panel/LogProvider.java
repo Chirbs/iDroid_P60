@@ -13,6 +13,7 @@ import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.List;
 
 /**
  * The logs' archives (LogShare) to the app they are shared with: the files of
@@ -23,6 +24,22 @@ public final class LogProvider extends ContentProvider {
     static final String AUTHORITY = "dev.idroid.panel.logs";
 
     /**
+     * The authority this app's manifest gives the provider: the project's, or a copy's own
+     * (`dev.idroid.panel.fork.logs`, scripts/build-apk.sh). A share's URI is built from this, and
+     * a URI of another app's authority reaches nothing: the copy's "share the logs" would open a
+     * share sheet whose archive the chosen app cannot read.
+     */
+    static String authority(Context c) {
+        List<android.content.pm.ProviderInfo> providers =
+                c.getPackageManager().queryContentProviders(null, android.os.Process.myUid(), 0);
+        String name = LogProvider.class.getName();
+        if (providers != null)
+            for (android.content.pm.ProviderInfo p : providers)
+                if (name.equals(p.name) && c.getPackageName().equals(p.packageName)) return p.authority;
+        return AUTHORITY;
+    }
+
+    /**
      * Where the archives are made. A copy of iDroid installed as another package of the same
      * user id lives in the same user, and so the same cache: its own package's subdirectory, so
      * that one copy's archives are not the other's to share.
@@ -31,8 +48,8 @@ public final class LogProvider extends ContentProvider {
         return new File(new File(c.getCacheDir(), c.getPackageName()), "logs");
     }
 
-    static Uri uri(File f) {
-        return new Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(f.getName()).build();
+    static Uri uri(Context c, File f) {
+        return new Uri.Builder().scheme("content").authority(authority(c)).appendPath(f.getName()).build();
     }
 
     private File file(Uri uri) throws FileNotFoundException {
