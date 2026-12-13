@@ -13,6 +13,14 @@ final class BootDiagnostics {
     private Runnable refresh;
     private android.view.View anchor;
 
+    /**
+     * What the GPU's host refused, its log's tail: read once a dialog's tick, on a thread of its
+     * own, so that the dialog's thread never waits on a log of megabytes. "read" is the time it
+     * was read for, 0 before the first read; a log written since then is read again.
+     */
+    private volatile String refusals = "";
+    private volatile long readAt;
+
     void pause() {
         if (anchor != null) anchor.removeCallbacks(refresh);
     }
@@ -30,7 +38,8 @@ final class BootDiagnostics {
         Runnable tick = new Runnable() {
             public void run() {
                 if (!dialog.isShowing() || a.isDestroyed() || a.isFinishing()) return;
-                dialog.setMessage(summary(a));
+                dialog.setMessage(summary(a, refusals));
+                refreshRefusals(a);
                 view.postDelayed(this, 1000);
             }
         };
@@ -43,6 +52,7 @@ final class BootDiagnostics {
         });
         anchor = view;
         refresh = tick;
+        refusals = a.getString(R.string.diag_nolog);  // until the log's first read
         tick.run();
     }
 
@@ -50,7 +60,7 @@ final class BootDiagnostics {
         return stamp < 0 ? "—" : String.format("%.1f s", Math.max(0, stamp - base) / 1000.0);
     }
 
-    private static String summary(Activity a) {
+    private static String summary(Activity a, String refusals) {
         ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
         a.getSystemService(ActivityManager.class).getMemoryInfo(m);
         String heat = "—";
@@ -73,6 +83,48 @@ final class BootDiagnostics {
                     b.sampled < 0 ? "—" : seconds(now, b.sampled),
                     b.launched < 0 ? "—" : b.gpu ? "GPU" : "CPU");
         }
-        return boot + "\n\n" + host;
+        return boot + "\n\n" + host + "\n\n" + refusals;
+    }
+
+    /** Reads the log's refusals again where it has been written since the last read. */
+    private void refreshRefusals(Activity a) {
+        java.io.File log = new java.io.File(Kernel.home(a), "gpu-host.log");
+        if (readAt != 0 && log.lastModified() <= readAt) return;
+        final long asked = System.currentTimeMillis();
+        final android.content.Context app = a.getApplicationContext();
+        new Thread(() -> {
+            String text = refusals(app, log);
+            refusals = text;
+            readAt = asked;
+        }, "gpu refusals").start();
+    }
+
+    /**
+     * What the GPU's host refused this boot, from the end of files/gpu-host.log: a pipeline it
+     * would not make is what leaves an app blank (Safari's page white or black, WebKit's GPU
+     * process aborting on it), and the whole log is megabytes a report need not carry. Read on a
+     * thread of its own (`refreshRefusals`), its last 256 KiB only.
+     */
+    private static String refusals(android.content.Context a, java.io.File log) {
+        if (!log.isFile()) return a.getString(R.string.diag_nolog);
+        java.util.List<String> kept = new java.util.ArrayList<>();
+        int total = 0;
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(log, "r")) {
+            long len = r.length(), from = Math.max(0, len - 256 * 1024);
+            r.seek(from);
+            if (from > 0) r.readLine();  // from a line's start
+            for (String line; (line = r.readLine()) != null; ) {
+                if (!line.contains("refused") && !line.contains("abort")) continue;
+                total++;
+                if (kept.size() == 8) kept.remove(0);  // the last eight: what the crash left behind
+                kept.add(line.trim());
+            }
+        } catch (java.io.IOException e) {
+            return a.getString(R.string.diag_nolog);
+        }
+        if (total == 0) return a.getString(R.string.diag_quiet);
+        StringBuilder s = new StringBuilder();
+        for (String line : kept) s.append(line.length() > 200 ? line.substring(0, 200) + "…" : line).append('\n');
+        return a.getString(R.string.diag_refused, kept.size(), total, s.toString().trim());
     }
 }
