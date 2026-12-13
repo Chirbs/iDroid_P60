@@ -157,7 +157,20 @@ class FrameHint {
   static ThreadKind thread_kind(int32_t tid) {
     char comm[64] = {};
     if (!thread_comm(tid, comm)) return ThreadKind::kHost;
-    if (strncmp(comm, "reims-vgpu.wind", 15) == 0) return ThreadKind::kWindow;
+    return kind_of_comm(comm);
+  }
+
+ public:
+  // What a comm names, as /proc cuts it. Public so the test pins the 15-character cut, which is
+  // where the window thread was mistaken for a pool worker.
+  static ThreadKind kind_of_comm(const char* comm) {
+    // Names longer than Linux's 15 characters are cut there, and "reims-vgpu.window" is one of
+    // them: the library's patch names the thread that draws the window "reims-vgpu.window"
+    // (gpu/patches/reims-vgpu/0004), and /proc reads it as "reims-vgpu.wind". "reims-vgpu.wind"
+    // is its truncation, not a name of its own, and the pool's "reims-vgpu.*" workers keep their
+    // own prefix (they are ranked last, which is the point of naming them at all).
+    if (strncmp(comm, "reims-vgpu.wind", 15) == 0 || strncmp(comm, "reims-vgpu.win", 14) == 0)
+      return ThreadKind::kWindow;
     if (strncmp(comm, "m2v-submit", 10) == 0 || strncmp(comm, "m2v-complete", 12) == 0 ||
         strncmp(comm, "gpu-service", 11) == 0 || strncmp(comm, "display-link", 12) == 0)
       return ThreadKind::kFrame;

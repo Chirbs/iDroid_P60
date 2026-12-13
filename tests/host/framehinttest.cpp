@@ -310,6 +310,22 @@ void test_compile_pool_is_no_frame_thread() {
 
 }  // namespace
 
+
+// Linux cuts a thread's comm at 15 characters, and the library's window thread is named
+// "reims-vgpu.window": /proc reads "reims-vgpu.wind". Read as a "reims-vgpu*" library worker it
+// was ranked behind the compile pool, so a capped session spent its last ids on compiles and the
+// thread that draws the frame went without a hint.
+void test_truncated_window_comm_is_the_window() {
+  check(FrameHint::kind_of_comm("reims-vgpu.wind") == FrameHint::ThreadKind::kWindow,
+        "the window thread's comm as /proc cuts it is the window");
+  check(FrameHint::kind_of_comm("reims-vgpu.window") == FrameHint::ThreadKind::kWindow,
+        "the name before the cut is the window too");
+  check(FrameHint::kind_of_comm("reims-vgpu.graph") == FrameHint::ThreadKind::kLibrary,
+        "the compile pool's workers are still the library's");
+  check(FrameHint::kind_of_comm("reims-vgpu") == FrameHint::ThreadKind::kLibrary,
+        "and the bare prefix");
+}
+
 int main() {
   test_frame_policy();
   test_thread_cap();
@@ -321,6 +337,7 @@ int main() {
   test_recreate_without_set_threads();
   test_frame_threads_prioritized();
   test_compile_pool_is_no_frame_thread();
+  test_truncated_window_comm_is_the_window();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;
