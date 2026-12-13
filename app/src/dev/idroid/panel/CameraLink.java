@@ -110,7 +110,7 @@ final class CameraLink implements Closeable {
         try (LocalSocket socket = peer) {
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
             socket.setSoTimeout(5000);
-            int mode = socket.getInputStream().read();
+            int mode = readCapture(socket);
             if (mode != 5 && mode != 6 && mode != 7) return;
             socket.setSoTimeout(0);
             client = new Client(socket, mode == 7, mode == 6);
@@ -128,10 +128,21 @@ final class CameraLink implements Closeable {
                     handler.post(() -> open(active));
                 else activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST);
             });
-            while (socket.getInputStream().read() == 1)
+            // Every read comes back through this frame, and a guest that goes away mid-capture
+            // makes one of them throw: the read that ends a burst (connection reset by peer).
+            // An IOException escaping here does not just lose the connection — it left the
+            // process through a JNI call ("JNI NewStringUTF called with pending exception
+            // java.io.IOException: Connection reset by peer") and took the whole app down, iOS
+            // with it. A guest that resets is one that left the camera: that ends this
+            // connection and nothing else.
+            while (readCapture(socket) == 1)
                 handler.post(() -> captureStill(active));
         } catch (IOException e) {
             if (!closed) Log.w("iDroidCamera", "Capture connection closed", e);
+        } catch (RuntimeException e) {
+            // A socket closed under a read (the guest's process ended, this link's release):
+            // an exception class is no reason to end the app either.
+            if (!closed) Log.w("iDroidCamera", "Capture connection ended", e);
         } finally {
             if (client != null) {
                 Client finishing = client;
@@ -142,6 +153,19 @@ final class CameraLink implements Closeable {
                 }
                 if (wasCurrent) handler.post(() -> releaseCameraIf(finishing));
             }
+        }
+    }
+
+    /**
+     * One byte from the guest: 1 asks for a still, 0 ends the connection. A connection the
+     * guest reset answers 0 — the same as one it closed — so the caller's loop ends there
+     * instead of the read throwing through a JNI boundary.
+     */
+    private static int readCapture(LocalSocket socket) {
+        try {
+            return socket.getInputStream().read();
+        } catch (IOException e) {
+            return 0;
         }
     }
 
