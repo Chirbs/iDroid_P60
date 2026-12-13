@@ -38,7 +38,7 @@ final class BootDiagnostics {
         Runnable tick = new Runnable() {
             public void run() {
                 if (!dialog.isShowing() || a.isDestroyed() || a.isFinishing()) return;
-                dialog.setMessage(summary(a, refusals));
+                dialog.setMessage(summary(a, BootDiagnostics.this.refusals));
                 refreshRefusals(a);
                 view.postDelayed(this, 1000);
             }
@@ -60,7 +60,7 @@ final class BootDiagnostics {
         return stamp < 0 ? "—" : String.format("%.1f s", Math.max(0, stamp - base) / 1000.0);
     }
 
-    private static String summary(Activity a, String refusals) {
+    private static String summary(Activity a, String refusalsText) {
         ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
         a.getSystemService(ActivityManager.class).getMemoryInfo(m);
         String heat = "—";
@@ -83,7 +83,7 @@ final class BootDiagnostics {
                     b.sampled < 0 ? "—" : seconds(now, b.sampled),
                     b.launched < 0 ? "—" : b.gpu ? "GPU" : "CPU");
         }
-        return boot + "\n\n" + host + "\n\n" + refusals;
+        return boot + "\n\n" + host + "\n\n" + refusalsText;
     }
 
     /** Reads the log's refusals again where it has been written since the last read. */
