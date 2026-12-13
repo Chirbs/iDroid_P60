@@ -130,7 +130,7 @@ packed store or an acceptance that the recorded file is this tree's, not Metal's
 
 | Step | Patch | State |
 | --- | --- | --- |
-| 2 — render a pipeline into it | `0043` | **written**: `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The helper the store and load use is patch 0036's (an `RGB8_420_2P` helper draws into an `R32G32B32A32_SFLOAT` image, its format carried in the helper's parameter block, not in the image). |
+| 2 — render a pipeline into it | `0043` | **in, CI-validated** (`series`: applies, reads as saved; `commits`: compiles): `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The store and load helpers of patch 0036 already render through an `R32G32B32A32_SFLOAT` image of floats, which is the format a packed attachment is filled with too, so step 3 extends those helpers rather than inventing a pipeline. |
 | 1 — hold the codes as planes | `0044` | next: `plane_formats` gains the packed formats over `R32Uint` planes, `PLANE_CLASS`/`handle_kind`/`shape_bits` a word-per-texel shape, the decode arms in `lower/texture/planes.rs`, and the runtime's `new_ycbcr_texture` |
 | 3 — render into the planes | — | after 1: `renders_planes`, `pass.rs`'s hard-coded `pf == RGB84202P`, and the three packed helper shaders |
 | 4 — the store's rule | — | the rule is written down (`packed_renders`' doc); the shader comes with step 3 |
