@@ -198,3 +198,15 @@ host scripts. To add a new patch to the shared cache:
   boot, see `scripts/test-audio.sh`.
 - **Unsigned guest binaries:** `dyld` refuses unsigned code in the root; an ad hoc signature
   (`codesign -s -`) is enough.
+- **The app is debuggable, so ART runs it under CheckJNI.** That is deliberate — `run-as` is
+  how the firmware gets into the app's data directory (`scripts/device.sh`) — and its cost is
+  that a `java.io.IOException` thrown *from* a JNI call aborts the whole process instead of
+  arriving as an exception (the log then says `JNI DETECTED ERROR IN APPLICATION: … called
+  with pending exception`, and the backtrace names the framework call). This is how a guest
+  ending a capture took the app down with iOS: `LocalSocket.getInputStream().read()` is
+  `android.net.LocalSocketImpl.read_native`, and a reset from the guest arrives as an
+  exception across that boundary. Read sockets this app serves through a
+  `java.io.FileInputStream` on the socket's (duplicated) descriptor instead; the reads are
+  then this app's own code and their exceptions are ordinary ones. The same rule holds for
+  a guest that closes a connection it serves: drain what it has not read before closing
+  (`guest/camera/provider.m`), so the end of the connection is an end and not a reset.

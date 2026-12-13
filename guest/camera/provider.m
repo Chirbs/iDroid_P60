@@ -448,7 +448,16 @@ static int stop_stream(CFTypeRef stream) {
   pthread_mutex_unlock(&state->lock);
   if (tfd >= 0) close(tfd);
   if (fd >= 0) {
-    shutdown(fd, SHUT_RDWR);
+    // The end of the connection, said so that the app reads it as one: a write half closed
+    // first (its reads come back 0, the end of the capture), then whatever it sent and this
+    // end has not read is taken and dropped. A close that leaves unread bytes ("shutter",
+    // one per still the app asked for) answers the app with a reset instead of that end —
+    // which on Android arrives as a JNI IOException and, under CheckJNI, ends the process
+    // with iOS. Draining the few bytes takes a moment and no waiting: it is O_NONBLOCK.
+    shutdown(fd, SHUT_WR);
+    uint8_t thrown;
+    while (recv(fd, &thrown, sizeof thrown, MSG_DONTWAIT) > 0) {
+    }
     close(fd);
   }
   pthread_mutex_lock(&state->lock);

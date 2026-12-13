@@ -672,6 +672,7 @@ public final class MainActivity extends Activity {
         guestAt = android.os.SystemClock.uptimeMillis();
         sentVolume = v;  // what the phone has now came from iOS
         applyGuestVolume();
+        noteVolume("the guest's volume");
     }
 
     /** iOS's volume on the media stream; applied again as the output changes (a route, a
@@ -684,6 +685,25 @@ public final class MainActivity extends Activity {
         if (step > maxVolume) step = maxVolume;
         if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) != step)
             audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
+    }
+
+    /**
+     * iOS's volume, as one line: iOS's own value, the phone's media volume it came out as, and
+     * the route that plays it. The two are written by each other, so "no sound" splits in three
+     * by them — iOS at 0 (or silent, the ring/silent switch), a media volume of 0, or a route
+     * that is not the speaker (a headset, Bluetooth, a call's own stream).
+     */
+    private void noteVolume(String why) {
+        android.media.AudioManager a = audio;
+        if (a == null) return;
+        android.media.AudioDeviceInfo out = null;
+        for (android.media.AudioDeviceInfo d : a.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS))
+            if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) out = d;
+        android.util.Log.i("iDroidAudio", why + ": iOS " + guestVolume + ", media "
+                + a.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) + "/" + maxVolume
+                + ", ringer " + (a.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL ? "normal" : "silent")
+                + ", speaker " + (out != null) + ", favourite " + a.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).length
+                + " outputs");
     }
 
     @Override

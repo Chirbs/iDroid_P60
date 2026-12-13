@@ -46,7 +46,11 @@
 enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjVolume = 4, kObjMute = 5 };
 enum { kSpeaker, kDeviceCount };
 #else
-enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjActuator, kObjActuatorStream };
+// The volume and mute controls are the speaker's, beside the actuator: iOS's own audio server
+// keeps a device's controls on the device, and the layers above it (Virtual Audio, which plays
+// an app's sound into a device) ask a built-in device for the volume it is to play at.
+enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjActuator, kObjActuatorStream,
+       kObjVolume, kObjMute };
 enum { kSpeaker, kActuator, kDeviceCount };  // the devices, as the arrays below have them
 #endif
 
@@ -63,9 +67,11 @@ enum { kSpeaker, kActuator, kDeviceCount };  // the devices, as the arrays below
 #define kMinBufferFrames 64
 #define kMaxBufferFrames 4096
 #define kDefaultBufferFrames 512
+#endif
+// The volume control's range: the scalar 0..1 of MediaExperience, as decibels for the layers
+// that read them.
 #define kMinVolumeDB (-96.0f)
 #define kMaxVolumeDB (0.0f)
-#endif
 
 static os_log_t gLog;
 static AudioServerPlugInHostRef gHost;
@@ -81,9 +87,10 @@ static int gHaptic = -1;           // /dev/idroid-haptic, replaced under gLock
 static atomic_bool gHapticGone = true;  // nobody is at its other end: the IO thread leaves it alone
 #endif
 static int gVolumeDev = -1;        // /dev/idroid-volume: guest volume, one record a change
+static atomic_bool gMuted = false;  // this device's mute control: the sound dropped, not the mix
+static atomic_bool gWriteRefused = false;  // a refused mix is said once, not every cycle
 #if IDROID_AUDIO_MAC
 static float gVolume = 0.75f;      // guarded by gLock: macOS HAL volume scalar (0..1)
-static atomic_bool gMuted = false;
 static UInt32 gBufferFrames = kDefaultBufferFrames;  // guarded by gLock
 #else
 static float gVolume = -1;         // what iOS has; -1 until the first reading
@@ -153,7 +160,6 @@ static void volume_report(float v) {
   write(gVolumeDev, r, sizeof r);  // SIGPIPE is ignored below: a host that went is EPIPE
 }
 
-#if IDROID_AUDIO_MAC
 static float clamp_scalar(float s) {
   if (s < 0.0f) return 0.0f;
   if (s > 1.0f) return 1.0f;
@@ -186,6 +192,7 @@ static void notify_mute_changed(void) {
   gHost->PropertiesChanged(gHost, kObjMute, 1, &addr);
 }
 
+#if IDROID_AUDIO_MAC
 // Event-driven: waits on /dev/idroid-volume for host (Android) volume changes and reflects
 // them to coreaudiod via PropertiesChanged without polling.
 static void* volume_reader(void* arg) {
@@ -367,6 +374,9 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
   const AudioObjectID stream[1] = {kObjStream};
 #else
   static const AudioObjectID kDevices[kDeviceCount] = {kObjDevice, kObjActuator};
+  // The speaker's own objects, in the order a device lists them: its stream, then its controls.
+  static const AudioObjectID kOwned[3] = {kObjStream, kObjVolume, kObjMute};
+  static const AudioObjectID kControls[2] = {kObjVolume, kObjMute};
   const int index = object == kObjActuator || object == kObjActuatorStream ? kActuator : kSpeaker;
   const CFStringRef uid = index == kActuator ? kActuatorUID : kDeviceUID;
   const AudioStreamBasicDescription* format = index == kActuator ? &kActuatorFormat : &kFormat;
@@ -449,8 +459,16 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioDevicePropertyClockIsStable: PUT(UInt32, 1);
 #else
         case kAudioObjectPropertyOwnedObjects:
+          // The speaker owns its volume and mute beside its stream; the actuator is a device of
+          // its own with one stream and no control to turn.
+          return index == kActuator
+                     ? put_array(stream, output_side, sizeof(AudioObjectID), inSize, outSize, out)
+                     : put_array(kOwned, output_side ? 3 : 0, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioDevicePropertyStreams: return put_array(stream, output_side, sizeof(AudioObjectID), inSize, outSize, out);
-        case kAudioObjectPropertyControlList: return put_array(stream, 0, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioObjectPropertyControlList:
+          return index == kActuator
+                     ? put_array(stream, 0, sizeof(AudioObjectID), inSize, outSize, out)
+                     : put_array(kControls, output_side ? 2 : 0, sizeof(AudioObjectID), inSize, outSize, out);
 #endif
         case kAudioDevicePropertyNominalSampleRate: PUT(Float64, kSampleRate);
         case kAudioDevicePropertyAvailableNominalSampleRates: {
@@ -512,7 +530,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         }
       }
       break;
-#if IDROID_AUDIO_MAC
+    // The speaker's volume: the scalar MediaExperience keeps (gVolume), so that the layers
+    // that play an app's sound into this device have the control a built-in speaker has.
     case kObjVolume:
       switch (a->mSelector) {
         case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioLevelControlClassID);
@@ -523,8 +542,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
         case kAudioLevelControlPropertyScalarValue: {
           pthread_mutex_lock(&gLock);
-          Float32 v = gVolume;
-          pthread_mutex_unlock(&gLock);
+          Float32 v = gVolume >= 0 ? gVolume : 1.0f;  // before the first reading: not the 0 a
+          pthread_mutex_unlock(&gLock);               // volume nothing has set yet would look like
           PUT(Float32, v);
         }
         case kAudioLevelControlPropertyDecibelValue: {
@@ -566,7 +585,6 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioBooleanControlPropertyValue: PUT(UInt32, atomic_load(&gMuted) ? 1 : 0);
       }
       break;
-#endif
     default:
       return kAudioHardwareBadObjectError;
   }
@@ -588,6 +606,9 @@ static bool settable(AudioObjectID object, AudioObjectPropertySelector selector)
   if (object == kObjStream || object == kObjActuatorStream)
     return selector == kAudioStreamPropertyIsActive || selector == kAudioStreamPropertyVirtualFormat ||
            selector == kAudioStreamPropertyPhysicalFormat;
+  if (object == kObjVolume)
+    return selector == kAudioLevelControlPropertyScalarValue || selector == kAudioLevelControlPropertyDecibelValue;
+  if (object == kObjMute) return selector == kAudioBooleanControlPropertyValue;
 #endif
   return false;
 }
@@ -672,6 +693,7 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
       }
       return kAudioHardwareNoError;
     }
+#endif
     case kAudioLevelControlPropertyScalarValue:
     case kAudioLevelControlPropertyDecibelValue: {
       if (inDataSize != sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
@@ -680,7 +702,7 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
       pthread_mutex_lock(&gLock);
       gVolume = v;
       pthread_mutex_unlock(&gLock);
-      volume_report(v);
+      volume_report(v);  // the phone's media volume follows iOS's, as the HUD's does
       notify_volume_changed();
       return kAudioHardwareNoError;
     }
@@ -689,9 +711,10 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
       bool muted = *(const UInt32*)inData != 0;
       bool prev = atomic_exchange(&gMuted, muted);
       if (prev != muted) notify_mute_changed();
+      // Muted here is this device's mute: the sound is dropped at DoIOOperation, so a silent
+      // device is not a device without sound, and the mix is still paced as it was.
       return kAudioHardwareNoError;
     }
-#endif
     default: {  // the stream's format: there is one
       if (inDataSize != sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
       const AudioStreamBasicDescription* f = inData;
@@ -863,8 +886,9 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
 #endif
   if (stream != kObjStream) return kAudioHardwareNoError;
   if (gSpeaker < 0) return kAudioHardwareNoError;
-#if IDROID_AUDIO_MAC
   if (atomic_load(&gMuted) || !mainBuffer || frames == 0) return kAudioHardwareNoError;
+#if IDROID_AUDIO_MAC
+  // coreaudiod mixes in interleaved 32-bit float; the device takes 16-bit signed.
   const Float32* src = (const Float32*)mainBuffer;
   int16_t pcm[kMaxBufferFrames * kChannels];
   UInt32 done = 0;
@@ -883,9 +907,13 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
     done += chunk;
   }
 #else
-  // The mix, in the stream's format. A write that is not taken (nobody reads fast enough)
-  // is a cycle lost: this thread does not wait.
-  write(gSpeaker, mainBuffer, (size_t)frames * kBytesPerFrame);
+  // The mix, in the stream's format. A write that is not taken (nobody reads fast enough) is a
+  // cycle lost: this thread does not wait. A refusal is said once: a client whose mix this
+  // device does not take every cycle sounds like nothing, and the log then says why.
+  if (write(gSpeaker, mainBuffer, (size_t)frames * kBytesPerFrame) < 0 && errno != EAGAIN &&
+      errno != EWOULDBLOCK && !atomic_exchange(&gWriteRefused, true))
+    os_log_error(gLog, "the mix is refused: %{public}d, %u cycles of %u frames (the format's, or the link's)",
+                 errno, frames, kBytesPerFrame);
 #endif
   return kAudioHardwareNoError;
 }

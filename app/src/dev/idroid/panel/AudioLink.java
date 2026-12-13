@@ -98,10 +98,16 @@ final class AudioLink {
                 // behind (its sound dropped). A link that plays and says nothing more is the
                 // one the phone's server is feeding.
                 int framesIn = 0, dry = 0, skips = 0;
+                int peak = 0;                           // the loudest sample in that window
                 long since = android.os.SystemClock.elapsedRealtime();
                 while (running) {
                     in.readFully(samples);
                     framesIn += samples.length / frame;
+                    for (int i = 0; i < samples.length; i += 2) {
+                        int s = (short) ((samples[i] & 0xff) | (samples[i + 1] << 8));
+                        int a = s < 0 ? -s : s;
+                        if (a > peak) peak = a;
+                    }
                     int ahead = written - track.getPlaybackHeadPosition();
                     if (ahead <= 0) {
                         ++dry;
@@ -133,11 +139,19 @@ final class AudioLink {
                     written += w / frame;
                     long at = android.os.SystemClock.elapsedRealtime();
                     playedMs = at - openedAt;  // the connection's uptime, for a break's line
-                    if ((dry > 0 || skips > 0) && at - since >= 5000) {
+                    // Said every five seconds, and not only where something went wrong: "no
+                    // sound" is the question this line answers. The peak says which silence it
+                    // is — all zeros with frames coming in is the phone mixing nothing into
+                    // this device (a muted category, a media volume of 0, a session iOS never
+                    // made current: apps' sound and not the system's), while a loud peak with
+                    // nothing heard puts it on this side (the track, the output's route).
+                    if (at - since >= 5000) {
                         Log.i(TAG, "in " + (at - since) / 1000 + " s: " + framesIn + " frames in, "
-                                + dry + " dry, " + skips + " skipped behind");
+                                + dry + " dry, " + skips + " skipped behind, peak " + peak
+                                + " of " + Short.MAX_VALUE);
                         since = at;
                         framesIn = dry = skips = 0;
+                        peak = 0;
                     }
                 }
             } catch (IOException | RuntimeException e) {

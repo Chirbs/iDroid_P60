@@ -128,13 +128,11 @@ final class CameraLink implements Closeable {
                     handler.post(() -> open(active));
                 else activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST);
             });
-            // Every read comes back through this frame, and a guest that goes away mid-capture
-            // makes one of them throw: the read that ends a burst (connection reset by peer).
-            // An IOException escaping here does not just lose the connection — it left the
-            // process through a JNI call ("JNI NewStringUTF called with pending exception
-            // java.io.IOException: Connection reset by peer") and took the whole app down, iOS
-            // with it. A guest that resets is one that left the camera: that ends this
-            // connection and nothing else.
+            // Every read comes back through this loop, and a guest that goes away mid-capture
+            // ends it: readCapture answers 0 for the end of a connection, for a reset (the
+            // guest's process gone, its device closed under a burst) and for a read that an
+            // exception class of its own ended. A guest that leaves the camera ends this
+            // connection and nothing else — an exception is no reason to end the app.
             while (readCapture(socket) == 1)
                 handler.post(() -> captureStill(active));
         } catch (IOException e) {
@@ -157,14 +155,28 @@ final class CameraLink implements Closeable {
     }
 
     /**
-     * One byte from the guest: 1 asks for a still, 0 ends the connection. A connection the
-     * guest reset answers 0 — the same as one it closed — so the caller's loop ends there
-     * instead of the read throwing through a JNI boundary.
+     * One byte from the guest: 1 asks for a still, 0 ends the connection.
+     *
+     * <p>The descriptor is read through {@code java.io.FileInputStream}, not through
+     * {@code LocalSocket.getInputStream()}: that read is a JNI call of the framework
+     * (`android.net.LocalSocketImpl.read_native`), and a guest that went away mid-capture
+     * makes it throw a {@code java.io.IOException} — "Connection reset by peer" — across the
+     * JNI boundary. CheckJNI (which every build of this app has: it is debuggable, for
+     * `run-as`) aborts the whole process on that, so the catch here never ran and the app
+     * died with iOS. A plain FileInputStream's read is this app's own code all the way down.
+     *
+     * <p>The descriptor is duplicated first: closing one of two copies of a socket is not the
+     * socket's close, so the client's own sockets still write frames while this one waits.
      */
     private static int readCapture(LocalSocket socket) {
         try {
-            return socket.getInputStream().read();
-        } catch (IOException e) {
+            java.io.FileDescriptor fd = android.system.Os.dup(socket.getFileDescriptor());
+            try (java.io.FileInputStream in = new java.io.FileInputStream(fd)) {  // closes fd
+                int b = in.read();
+                return b < 0 ? 0 : b;
+            }
+        } catch (IOException | android.system.ErrnoException | RuntimeException e) {
+            // Closed under us (the link released, the guest gone): the connection ends here.
             return 0;
         }
     }
