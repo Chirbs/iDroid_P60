@@ -18,8 +18,11 @@ name: Fork key
 on:
   workflow_dispatch:
 
+# Writing the secrets needs this token to be allowed to: a repository's Actions secrets can be
+# written by a token with `secrets: write` (a dispatch's own token has it, in this repository).
 permissions:
   contents: read
+  secrets: write
 
 jobs:
   make:
@@ -38,6 +41,8 @@ jobs:
         run: |
           set -eu
           PASS="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
+          echo "::add-mask::$PASS"
+          echo "FORK_PASS=$PASS" >> "$GITHUB_ENV"   # the step below writes it to the secrets
           keytool -genkeypair -keystore fork.keystore -storepass "$PASS" -keypass "$PASS" \
             -alias fork -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid fork" -noprompt
           B64="$(base64 -w 0 < fork.keystore)"
@@ -60,6 +65,20 @@ jobs:
             echo "This page is public to anyone who can see this repository's actions; the key is"
             echo "a signing key of a copy of an open-source app, not a secret of anyone's account."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # The secrets, put in place by this run: a value copied by hand is a value to get wrong,
+      # and there are four of them. The key's bytes are in a secret of this repository already.
+      - name: Set the repository's secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if ! gh secret set FORK_KEYSTORE < <(base64 -w 0 < fork.keystore); then echo "::warning::could not write FORK_KEYSTORE: set it by hand from the summary above"; fi
+          for name in FORK_KEYSTORE_PASS FORK_KEY_PASS; do
+            if ! echo "$FORK_PASS" | gh secret set "$name"; then echo "::warning::could not write $name: set it by hand from the summary above"; fi
+          done
+          if ! echo fork | gh secret set FORK_KEY_ALIAS; then echo "::warning::could not write FORK_KEY_ALIAS: set it by hand"; fi
+          gh secret list --json name --jq '.[].name' 2>/dev/null | sort || true
 
       - uses: actions/upload-artifact@v7
         with:
