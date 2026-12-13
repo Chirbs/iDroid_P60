@@ -71,12 +71,20 @@ if [ -n "$IDROID_FORK" ]; then
   sed -e "s|android:targetPackage=\"dev\.idroid\.panel\"|android:targetPackage=\"$PKG\"|" \
       app/res/xml/shortcuts.xml > "$RES/xml/shortcuts.xml"
   echo "build-apk.sh: a copy of its own: $PKG, \"$LABEL\", its own user id"
-  # The system starts a shortcut's class by name: a class the package does not have is a
-  # shortcut that dies on the tap ("app is not installed"). Both names are in the built APK,
-  # and both are checked there.
+  # The system starts a shortcut's class by name, and the copy's Java is the project's, in
+  # dev.idroid.panel (the package name is the manifest's, not the classes'): a name is wrong
+  # only where the source has no such class. A name of the copy's package (a rewrite of the
+  # class, as the package's own is rewritten in the manifest) dies on the tap: "app is not
+  # installed".
   for frame in "$MANIFEST" "$RES/xml/shortcuts.xml"; do
-    if grep -q 'targetClass="dev\.idroid\.panel\.' "$frame"; then
-      echo "build-apk.sh: $frame starts a class the copy does not have"; exit 1
+    sed -n 's/.*targetClass="\([^"]*\)".*/\1/p' "$frame" | while IFS= read -r cls; do
+      src="app/src/$(echo "$cls" | tr . /).java"
+      if [ ! -f "$src" ]; then
+        echo "build-apk.sh: $frame starts $cls, which app/src has no class for"; exit 1
+      fi
+    done
+    if sed -n 's/.*targetClass="\([^"]*\)".*/\1/p' "$frame" | grep -q "^$PKG\."; then
+      echo "build-apk.sh: $frame starts a class in the copy's package, which has no classes"; exit 1
     fi
   done
 fi
