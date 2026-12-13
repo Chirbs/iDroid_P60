@@ -23,11 +23,12 @@ permissions:
 
 jobs:
   make:
-    runs-on: xcode-27
+    # Not the build's Mac: the key is made by any JDK (`keytool`), and an Ubuntu runner's is the
+    # one a run can wait for. The Mac runners are the build's, minutes each, and a dispatch to one
+    # of theirs waits for it.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # The key is made where the build's `keytool` is: the same JDK signs the app
-      # (scripts/fork-key.sh says why a JDK's keytool and not a build-tool's).
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -36,17 +37,10 @@ jobs:
       - name: Make the key
         run: |
           set -eu
-          mkdir -p build
-          # Random, and only letters and digits: easy to select in a box, and no shell quoting to
-          # get wrong in a secret.
           PASS="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
-          # Not the Android SDK's keytool even where one is on PATH: this is the JDK's.
-          KEYTOOL="$(dirname "$(readlink -f "$(command -v java)")")/keytool"
-          test -x "$KEYTOOL"
-          "$KEYTOOL" -genkeypair -keystore build/fork.keystore -storepass "$PASS" -keypass "$PASS" \
-            -alias fork -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid fork" \
-            -noprompt
-          B64="$(base64 < build/fork.keystore | tr -d '\n')"
+          keytool -genkeypair -keystore fork.keystore -storepass "$PASS" -keypass "$PASS" \
+            -alias fork -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid fork" -noprompt
+          B64="$(base64 -w 0 < fork.keystore)"
           {
             echo "## The copy's signing key"
             echo
@@ -70,4 +64,4 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: fork.keystore
-          path: build/fork.keystore
+          path: fork.keystore
