@@ -20,13 +20,18 @@ RenderTarget and ShaderWrite until the store into words is written: a texture
 of a packed format is held, sampled as the codes it is, and refused a pass for
 now, which is the next patch.
 
+PackedWords is Copy, as a layout a caller reads more than once is, and the
+public surface's tables name it (api_surface, api_signatures).
+
 tests: the plane formats of the nine packed code formats are words, their
 layout 3 codes to 4 bytes, and the unpacked and converted ones are unchanged.
 ---
  crates/metal2vulkan-runtime/src/texture.rs    | 15 +++-
  crates/metal2vulkan/src/metal/format/mod.rs   |  2 +-
- .../metal2vulkan/src/metal/format/planes.rs   | 78 +++++++++++++++++++
- 3 files changed, 92 insertions(+), 3 deletions(-)
+ .../metal2vulkan/src/metal/format/planes.rs   | 81 +++++++++++++++++++
+ crates/metal2vulkan/tests/api_signatures.tsv  |  4 +
+ crates/metal2vulkan/tests/api_surface.rs      |  2 +
+ 5 files changed, 101 insertions(+), 3 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
 index 012f66fa7447d233dd64c376317be9bf3a60f136..3b698698f7f6b68402fd8afb739283cc8ed13fbb 100644
@@ -84,7 +89,7 @@ index b4e1eb563bad0856fa043b759ebbb2dccb8583b9..3ef3d9fb6432403edf6353a17e0d5a78
      required_storage_texel_buffer, texel_buffer_form, texel_buffer_read_write, texel_buffer_words,
      texel_words, word_format, FieldKind, TexelBufferForm, TexelField, TexelWords, WordLayout,
 diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulkan/src/metal/format/planes.rs
-index 63e89183126ba8c04abb0ea81f2d1088a65c96a5..7cfc97137af40be6e7418e796a6f1cd5c1d32f38 100644
+index 63e89183126ba8c04abb0ea81f2d1088a65c96a5..2b72c0a7703688b4ca9d1ec2a02f45ee54a6edbe 100644
 --- a/crates/metal2vulkan/src/metal/format/planes.rs
 +++ b/crates/metal2vulkan/src/metal/format/planes.rs
 @@ -45,6 +45,11 @@ pub enum YCbCrMatrix {
@@ -99,7 +104,7 @@ index 63e89183126ba8c04abb0ea81f2d1088a65c96a5..7cfc97137af40be6e7418e796a6f1cd5
  pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
      let f = ycbcr_format(pf)?;
      match (f.bits, f.packed, f.subsampling, f.reads) {
-@@ -55,6 +60,79 @@ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
+@@ -55,6 +60,82 @@ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
          | (8, false, ChromaSubsampling::Chroma444, YCbCrReads::Codes | YCbCrReads::Converted) => {
              Some([PixelFormat::R8Unorm, PixelFormat::RG8Unorm])
          }
@@ -113,9 +118,12 @@ index 63e89183126ba8c04abb0ea81f2d1088a65c96a5..7cfc97137af40be6e7418e796a6f1cd5
 +
 +/// How a packed 10-bit two-plane format's planes hold their words ([`plane_formats`]): three
 +/// 10-bit codes to a little-endian 32-bit word, in order, so a row of `n` codes is `ceil(n / 3)`
-+/// words of 12 bytes, and the codes past a row's last (`n mod 3`, 1 or 2) are the word's bits
++/// words of 4 bytes each, and the codes past a row's last (`n mod 3`, 1 or 2) are the word's bits
 +/// past them: Metal's own placement of them is unmeasured (a packed pass fails on Metal, which is
 +/// why upstream refused it), and this tree leaves them as it found them (`docs/gpu/ten-bit-video.md`).
++#[non_exhaustive]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 +pub struct PackedWords {
 +    /// The codes a word holds: 3.
 +    pub codes_per_word: u32,
@@ -179,3 +187,45 @@ index 63e89183126ba8c04abb0ea81f2d1088a65c96a5..7cfc97137af40be6e7418e796a6f1cd5
 +        assert_eq!(packed_words(P::RGB84202P), None);
 +    }
 +}
+diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
+index 348a45a7181ecb1cc53f78c0a82f19dbcbdf5fe5..2481ef1b4557430cd67a1346e3725a4c05cdce8f 100644
+--- a/crates/metal2vulkan/tests/api_signatures.tsv
++++ b/crates/metal2vulkan/tests/api_signatures.tsv
+@@ -2487,6 +2487,8 @@ field	metal2vulkan::metal::format::TexelWords.layout	pub layout: WordLayout
+ field	metal2vulkan::metal::format::WordField.bits	pub bits: u8
+ field	metal2vulkan::metal::format::WordField.shift	pub shift: u8
+ field	metal2vulkan::metal::format::YCbCrFormat.bits	pub bits: u32
++field	metal2vulkan::metal::format::PackedWords.bytes_per_word	pub bytes_per_word: u32
++field	metal2vulkan::metal::format::PackedWords.codes_per_word	pub codes_per_word: u32
+ field	metal2vulkan::metal::format::YCbCrFormat.packed	pub packed: bool
+ field	metal2vulkan::metal::format::YCbCrFormat.reads	pub reads: YCbCrReads
+ field	metal2vulkan::metal::format::YCbCrFormat.subsampling	pub subsampling: ChromaSubsampling
+@@ -3046,6 +3048,7 @@ fn	metal2vulkan::metal::format::imageblock_sample_length	pub fn imageblock_sampl
+ fn	metal2vulkan::metal::format::integer_channels_word	pub fn integer_channels_word(pf: PixelFormat) -> u32
+ fn	metal2vulkan::metal::format::is_depth_stencil	pub fn is_depth_stencil(pf: PixelFormat) -> bool
+ fn	metal2vulkan::metal::format::normalized_color	pub fn normalized_color(pf: PixelFormat) -> bool
++fn	metal2vulkan::metal::format::packed_words	pub fn packed_words(pf: PixelFormat) -> Option<PackedWords>
+ fn	metal2vulkan::metal::format::plane_formats	pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]>
+ fn	metal2vulkan::metal::format::required_storage_texel_buffer	pub fn required_storage_texel_buffer(f: vk::Format) -> bool
+ fn	metal2vulkan::metal::format::rotated_channels	pub fn rotated_channels(pf: PixelFormat) -> bool
+@@ -7271,6 +7274,7 @@ struct	metal2vulkan::metal::format::TexelField	#[derive(Clone, Copy, Debug, Part
+ struct	metal2vulkan::metal::format::TexelWords	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct TexelWords
+ struct	metal2vulkan::metal::format::WordField	#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))] #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct WordField
+ struct	metal2vulkan::metal::format::YCbCrFormat	#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))] #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] #[non_exhaustive] pub struct YCbCrFormat
++struct	metal2vulkan::metal::format::PackedWords	#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))] #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] #[non_exhaustive] pub struct PackedWords
+ struct	metal2vulkan::metal::resource_word::ReservedYCbCrMatrix	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct ReservedYCbCrMatrix
+ struct	metal2vulkan::metal::resource_word::TextureWord	#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))] #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct TextureWord(pub u32)
+ struct	metal2vulkan::metal::sampler::SamplerUse	#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] #[non_exhaustive] pub struct SamplerUse
+diff --git a/crates/metal2vulkan/tests/api_surface.rs b/crates/metal2vulkan/tests/api_surface.rs
+index 818907fba7497134528aeb23d73c42ef7b043f82..7a542d12d7ba8f6bf8a001c5356aaf6bcfba325a 100644
+--- a/crates/metal2vulkan/tests/api_surface.rs
++++ b/crates/metal2vulkan/tests/api_surface.rs
+@@ -614,6 +614,8 @@ surface! {
+         fn ycbcr_format;
+         enum YCbCrRange N;
+         enum YCbCrMatrix N;
++        fn packed_words;
++        struct PackedWords N;
+         fn plane_formats;
+         fn rotated_channels;
+         fn to_rotated_image;
