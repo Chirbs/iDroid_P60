@@ -16,6 +16,11 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      fork:
+        description: 'A copy beside the official app (IDROID_FORK=1, docs/building.md)'
+        type: boolean
+        default: false
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -182,6 +187,11 @@ jobs:
           fi
 
       - name: APK
+        env:
+          # A copy of its own, for a phone that has the official app's iOS (docs/building.md):
+          # a dispatch with the box ticked builds one; every other run builds the app.
+          IDROID_FORK: ${{ github.event_name == 'workflow_dispatch' && inputs.fork && '1' || '' }}
+          IDROID_LABEL: ${{ inputs.fork && 'iDroid Fork' || '' }}
         run: |
           # The errors as annotations: a build of everything is minutes long, and the run's log
           # is not always to be had, while an annotation is on the run's own page.

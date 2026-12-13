@@ -36,7 +36,8 @@ MANIFEST=app/AndroidManifest.xml
 RES=app/res
 if [ -n "$IDROID_FORK" ]; then
   PKG="${IDROID_PACKAGE:-dev.idroid.panel.fork}"
-  LABEL="${IDROID_LABEL:-iDroid Fork}"
+  LABEL="${IDROID_LABEL:-}"
+  [ -n "$LABEL" ] || LABEL="iDroid Fork"
   # Its own by default: two packages of one user id must be signed with one key, and a build of
   # changed code is not (see docs/building.md: the iOS is moved into the copy's own directory
   # instead, where no user id is shared).
