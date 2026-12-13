@@ -190,6 +190,7 @@ jobs:
           FORK_KEYSTORE: ${{ secrets.FORK_KEYSTORE }}
           FORK_PASS: ${{ secrets.FORK_KEYSTORE_PASS }}
           FORK_KEY_PASS: ${{ secrets.FORK_KEY_PASS }}
+          FORK_KEY_ALIAS: ${{ secrets.FORK_KEY_ALIAS }}
           FORK: ${{ inputs.fork && '1' || '' }}
         run: |
           mkdir -p build
