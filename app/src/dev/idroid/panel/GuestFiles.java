@@ -38,6 +38,7 @@ final class GuestFiles {
         }
         Device device = Device.current(c);
         if (device == Device.MAC) {
+            copy(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copy(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
             daemonJobs(c, root);
             timeZone(root, device);
@@ -64,6 +65,7 @@ final class GuestFiles {
         File staging = new File(c.getFilesDir(), "camera-provider");
         if (copy(c, "assets/camera/", staging) == 0) return;
         try {
+            // With a "Back Ultra Wide Camera": the back camera at its widest zoom (0.6x on a Galaxy S24 Ultra).
             org.json.JSONObject lenses = CameraLink.capabilities(c);
             File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
             android.util.AtomicFile file = new android.util.AtomicFile(inventory);

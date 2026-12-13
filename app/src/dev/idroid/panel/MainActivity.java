@@ -31,7 +31,7 @@ public final class MainActivity extends Activity {
     private android.media.AudioManager audio;
     private int maxVolume;
     private float guestVolume = -1;  // iOS's, the last said
-    private float sentVolume = -1;   // what the phone last told iOS
+    private volatile float sentVolume = -1;   // what the phone last told the guest
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
     private GuestQuickActions quickActions;
@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
     private boolean watch;
     private boolean mac;
     private MacControls macControls;
+    private MacExternalDisplay macExternal;
     private Thread bootWatch;  // the boot's end, if this app process started it (watchBoot)
     private int bootWatched = -1;  // the boot that watcher belongs to: a new boot gets its own
 
@@ -58,6 +59,9 @@ public final class MainActivity extends Activity {
         android.widget.FrameLayout all = new android.widget.FrameLayout(this);
         all.addView(panel);
         macControls = new MacControls(this, () -> link);
+        macExternal = new MacExternalDisplay(this, panel, macControls::setExternalDisplay,
+                macControls::handleKeyEvent);
+        macControls.setOnExternalToggle(macExternal::toggle);
         all.addView(macControls);
         return all;
     }
@@ -446,6 +450,7 @@ public final class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
         if (panel == null) return;
+        if (quickActions != null) quickActions.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
             panel.cancelTouches();
@@ -466,6 +471,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
@@ -478,7 +484,7 @@ public final class MainActivity extends Activity {
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         pendingQuickActions = false;
-        if (quickActions != null) quickActions.close();
+        if (quickActions != null) quickActions.setActive(false);
         super.onPause();
     }
 
@@ -562,17 +568,21 @@ public final class MainActivity extends Activity {
             }
             else if (Kernel.started())
                 panel.clearFailure();  // a new system: the failure the last boot ended with is not its own
+            if (state == Kernel.State.RUNNING) BackgroundService.start(app);  // iOS keeps running while the app is elsewhere
+            else BackgroundService.stop();
             if (state == Kernel.State.RUNNING && Kernel.started()) watchBoot(app);
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this);
-        volume = new VolumeLink(new java.io.File(getFilesDir(), "volume.sock").getPath(), this::onGuestVolume);
+        volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
+                this::onGuestVolume, mac ? this::syncMacVolume : null);
         volume.start();
         audio.registerAudioDeviceCallback(deviceCallback, volumeHandler);
         volumeHandler.postDelayed(volumePoll, 1000);
         android.content.IntentFilter ringer = new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(ringerMode, ringer);
+        if (macExternal != null) macExternal.start();
     }
 
     /**
@@ -604,6 +614,7 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < 150; i++) {
                 android.os.SystemClock.sleep(2000);
                 if (!Kernel.ended()) continue;
+                Kernel.report(boot, BackgroundService::stop);  // this boot's system is gone
                 String why = Kernel.why(app);
                 Kernel.report(boot, () -> panel.showFailure(  // unless a later boot took over
                         Device.current(app).words(app.getString(R.string.status_failed)).toString(),
@@ -644,6 +655,14 @@ public final class MainActivity extends Activity {
             camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
 
+    /** Seeds macOS with Android's current media volume whenever the volume link connects. */
+    private void syncMacVolume() {
+        float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
+        sentVolume = v;
+        VolumeLink l = volume;
+        if (l != null) l.set(v);
+    }
+
     /**
      * iOS's volume: the phone's media volume follows it, so the sound heard is the volume the
      * iOS HUD shows (the keys are iOS's, and its HUD is the one that appears).
@@ -679,6 +698,7 @@ public final class MainActivity extends Activity {
         if (sound != null) sound.stop();
         link.stop();
         if (homeReady != null) homeReady.stop();
+        if (macExternal != null) macExternal.stop();
         link = new PanelLink(panel, this);
         volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
         panel.setLink(link);
