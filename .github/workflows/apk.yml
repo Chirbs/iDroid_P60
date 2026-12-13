@@ -196,7 +196,21 @@ jobs:
           mkdir -p build
           if [ -n "$FORK" ]; then
             if [ -n "$FORK_KEYSTORE" ]; then
+              # What went into the secrets, said before a build of minutes spends itself on them:
+              # a multi-line base64 (a copied block), or a password from another key, fails at
+              # apksigner with one line that does not say which secret is wrong.
+              echo "FORK_KEYSTORE: $(printf %s "$FORK_KEYSTORE" | wc -c | tr -d ' ') characters"
+              if printf %s "$FORK_KEYSTORE" | LC_ALL=C tr -d 'A-Za-z0-9+/=' | od -An -c | grep -q .; then
+                echo "::error::FORK_KEYSTORE has characters base64 does not (a newline from a copied block, or the secret's own name around the value)"
+                exit 1
+              fi
               echo "$FORK_KEYSTORE" | base64 --decode > build/fork.keystore
+              if ! keytool -list -keystore build/fork.keystore -storepass "$FORK_PASS" -alias "${FORK_KEY_ALIAS:-fork}" > build/keystore.txt 2>&1; then
+                echo "::error::FORK_KEYSTORE and FORK_KEYSTORE_PASS do not open the same key:"
+                while IFS= read -r line; do echo "::error::$line"; done < build/keystore.txt
+                echo "::error::(the keystore is $(printf %s "$FORK_KEYSTORE" | base64 -d 2>/dev/null | wc -c | tr -d ' ') bytes; FORK_KEYSTORE_PASS is $(printf %s "$FORK_PASS" | wc -c | tr -d ' ') characters)"
+                exit 1
+              fi
               { echo "IDROID_KEYSTORE=build/fork.keystore"
                 echo "IDROID_KEYSTORE_PASS=$FORK_PASS"
                 echo "IDROID_KEY_PASS=${FORK_KEY_PASS:-$FORK_PASS}"
