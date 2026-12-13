@@ -1,0 +1,141 @@
+# 10-bit video (`MTLPixelFormatRGB10_420_2P_PACKED`, 546)
+
+The camera's capture process (`cameracaptured`) is refused its colour pipeline: it makes a
+render pipeline state whose colour attachment 0 is `MTLPixelFormatRGB10_420_2P_PACKED`
+(raw 546, `x420`/`xf20` CoreVideo surfaces) and the translator answers
+`NotImplemented(Format)`. The pipeline is `fragmentTransformYUV`; without it the capture
+renders nothing, so the camera records no video.
+
+```
+reims-vgpu: newRenderPipelineStateWithDescriptor:error:: metal2vulkan-runtime refused it
+  (the translator refused the feature Format, needing NotImplemented, at the color attachment 0,
+   attachment format 546) … fragment 6da9637a8315260a.metallib #6 fragmentTransformYUV
+```
+
+This is a **missing format implementation, not a bug** — the same class of gap as the
+`fixed_frag_lph_cph` (`TwoPlaneBlend`) refusal behind the WebKit search spinner. It is not
+fixed by an environment toggle or a driver setting; the format has to be held.
+
+## Where the format stops today
+
+In the pinned tree (`metal2vulkan ea3ae5c` + this tree's series), in the order the runtime asks:
+
+| Step | Where | Answer for 546 | Why |
+| --- | --- | --- | --- |
+| Is the format held at all? | `crates/metal2vulkan-runtime/src/pixel_format_info.rs:580` | yes, `[1, 515, 8, 8]`, `0x07830015` | Metal's own capability table: sampled, render, no blend, no MSAA residency |
+| Read/write usage | `crates/metal2vulkan-runtime/src/texture.rs` `new_texture`, `formats::vk_format` | `SampledImage` yes | `bind::YCbCrCodes::of` maps `(Codes, 10, packed)` to `YCbCrOutput::Codes` |
+| **Render pipeline** | `crates/metal2vulkan/src/metal/format/mod.rs:936` `ycbcr_repr` | **refused** | `ycbcr_renders` is false for it (`mod.rs:2124`, `!f.packed`), and `ycbcr_pass_refused` puts it in `FormatEmulation::YCbCrPassRefused`, whose pipeline the runtime refuses at pass start |
+| Texture over a surface | `crates/metal2vulkan-runtime/src/texture.rs:8643` `plane_formats` | **not held as planes** | `crates/metal2vulkan/src/metal/format/planes.rs:48` takes only 8-bit unpacked 420/444 and 10-bit unpacked 420 |
+| Second plane in a shader | `crates/metal2vulkan/src/lower/texture/planes.rs` (`declare`, `held_formats`) | never reached | the walk is over `plane_formats` |
+| Render into two planes | `crates/metal2vulkan-runtime/src/pass.rs:1091`, `texture.rs:324` `renders_planes` | no | only `RGB8_444_2P` and `RGB8_420_2P` |
+
+The packed layout itself **is** modelled: `bind::ycbcr_convert` documents it as measured (three
+10-bit codes to a little-endian 32-bit word at its bits 0, 10 and 20; a luma code `x` in word
+`⌊x / 3⌋`; the chroma pair `x` as codes `2x` (Cb) and `2x + 1` (Cr)), and `YCbCrCodes` carries
+`packed`/`bytes: 4`. What is missing is not the knowledge of the bytes — it is holding them.
+
+## Why there is a refusal at all
+
+Upstream refuses it deliberately, not for want of an idea: on an Apple M4 under macOS 27.0.1 (and
+an M3 Max under 26.7), Metal itself *makes* the pipeline and then **fails the pass** — the command
+buffer ends in `Hang` in most runs and `InnocentVictim` in the rest, the pass changes 39 or 40 bytes
+of two luma rows and none of the chroma plane, and the values vary between runs. The note is at
+`metal2vulkan/src/metal/format/mod.rs:2127–2138` (`ycbcr_pass_refused`). No rule reproduces those
+bytes, so an *exact* store into a packed plane has no measured form.
+
+That matters for the plan below: a store has to be defined by this tree (a documented, honest
+choice), exactly as patch 0036 already did for the `RGB8_420_2P` chroma store ("Metal's own rule
+for that store is unmeasured").
+
+## What the camera actually asks
+
+From the host log the capture is a **1× per frame** path, not a 60 Hz target:
+
+```
+gpu-host: the GPU: 24362 cameracaptured: 7 command buffers in 1.95 s, 0.0 ms of the GPU's time;
+          posted 39 (109 KiB): 0 render passes, 0 draws, 30 blit and 3 compute encoders, 433 dispatches
+```
+
+Zero render passes, zero draws: what renders today is refused. The call counters show
+`558` calls/s with `4/0x105` at `499 × 497.4 ms` — the capture is blocked on something else
+(its own waits), not on render throughput. So the store helper's cost is not the constraint;
+**correctness of the bytes handed back to iOS** is.
+
+That last point is the one that limits how far a blind patch can go: if the plane bytes that
+iOS reads are not exactly Metal's, the recorded file is wrong (or iOS rejects it), and no test
+run here can tell. This document is therefore written to be honest about which parts are
+mechanical and which parts need a byte-for-byte measurement on a real device.
+
+## The series, as it would have to be
+
+Each step is one patch in `gpu/patches/metal2vulkan` (the series is checked by
+`.github/workflows/gpu-patches.yml`: every commit must `cargo check --tests` on every committed
+profile, and `scripts/test-gpu-patches.sh series` must read the patch back byte for byte).
+
+1. **Hold the codes — `PackedWord`.** `plane_formats` gains the ten packed formats
+   (`RGB10_420_2P_PACKED`, `YCBCR10_*_PACKED`, the `_sRGB` twins) over `R32Uint` luma and chroma
+   planes; `YCbCrCodes` already says 4 bytes per three codes. Every read/sample/gather/decode path
+   in `lower/texture/planes.rs` (`codes`, `as_ten`, `codes_texel`, `codes_values`,
+   `converted_codes`, `chroma_axis`) gains the packed arm: `word = texel / 3`,
+   `code = (word >> (10 * (texel % 3))) & 0x3ff`.
+2. **Render a pipeline into it.** `ycbcr_renders` learns about a packed 420 format whose pipeline
+   is made in `R32G32B32A32_SFLOAT` (`YCbCrRendered`), and `ycbcr_pass_refused` shrinks to the
+   formats this tree does not render. This step alone would turn the camera's refusal into a
+   pipeline that compiles.
+3. **Render into its planes.** `renders_planes` gains the packed 420 format; `pass.rs:1106` stops
+   hard-coding `pf == RGB84202P` and reads the subsampling from `ycbcr_format(pf).subsampling`;
+   `own/samples.rs` gains `LoadRgb104202pPacked`, `StoreRgb104202pPackedLuma` and
+   `StoreRgb104202pPackedChroma`, which read and write one 10-bit code in a word (a read-modify-
+   write of the two neighbouring codes in the same word, since three codes share four bytes).
+4. **The store: whole words, never a read-modify-write.** Three codes share one 32-bit word, so a
+   naive store of texel `x` would touch the neighbours' codes in the same word, and two draws
+   writing adjacent texels would race. The way out is that the helper already owns an image of
+   floats covering the whole texture: the store computes **all three codes of a word** from that
+   image and writes the word once, so no word is read for writing.
+
+   That form is also bit-exact for the parts of the texture a pass does not touch, which is what
+   makes it safe: `code → code / 1023 → round(· · 1023)` is the identity on all 1024 codes, so a
+   plane word loaded into the image and stored back is the same word it was. Patch 0036's
+   "an `RGB8_420_2P` pass that renders less than the whole texture loads it first" rule is what
+   guarantees the outside-area texels came from the planes rather than from a clear.
+
+   The two rules this tree then has to define are the luma and chroma *values* of a texel the pass
+   did draw: luma `round(clamp(G) · 1023)` at its own slot, and the 4:2:0 chroma store the 2×2 mean
+   of R and B, `round(mean · 1023)` — patch 0036's 8-bit rule, one code-width wider. Both go into
+   `bind::ycbcr_convert`'s module docs as *this tree's* rule, not as Metal's. One residue stays
+   unmeasured: a row whose width is not a multiple of 3 has a last word with 1 or 2 codes, and what
+   Metal leaves in the unused bits is unknown (this tree would leave them as they were — the image
+   loaded them, so the round-trip preserves them).
+5. **Tests.** Translator unit tests for the packed decode in `metal/format/tests.rs`, SPIR-V
+   validity of each new helper draw on every committed profile (`pipeline/own/samples.rs`'s
+   `ycbcr_draws_are_valid_on_every_committed_profile`), and a runtime device test for a pass into
+   a packed 420 surface (16×16 and 15×9, clear, load and store, bytes past the planes untouched),
+   in the shape of patch 0036's.
+
+Steps 1–2 and 5 are mechanical and can be written and compiled here. Step 3's store (step 4) is
+where correctness leaves what this sandbox can prove: it needs either a measurement of Metal's
+packed store or an acceptance that the recorded file is this tree's, not Metal's.
+
+## What is verified where
+
+- **Here:** the patches apply to the pinned commit, read back as saved, and every commit compiles
+  with its tests (`scripts/test-gpu-patches.sh`; the `GPU patches` workflow runs the same on
+  push).
+- **On the device:** a pass into a packed surface, byte for byte in the regions the test reads.
+- **Only a real capture shows:** whether `cameracaptured`'s `fragmentTransformYUV` output, written
+  to an `x420` surface, produces a video iOS keeps. That is the acceptance test for "the camera
+  records", and it cannot be faked here.
+
+## Status
+
+Foundation laid in this tree: the format's capabilities, the packed layout, the refusal's reason
+and the store's shape (a word at a time, round-trip exact) are documented above and at the sites
+named. The series (steps 1–5) is not written yet; the next patch starts at step 1
+(`plane_formats` + the packed decode), which is the one every later step builds on and the one
+that can be proven here by compilation and by the existing profile-valid SPIR-V checks.
+
+The `GPU patches` workflow (`.github/workflows/gpu-patches.yml`) is the gate each step has to
+pass: it clones the pinned commits, applies the whole series, checks that the patches read back
+as `scripts/gpu-sources.sh save` would write them, and runs `cargo check --tests` on every commit
+of the series. A step that does not compile there is not ready, and this sandbox has no Rust
+toolchain of its own — by choice: the workflow is the compiler.

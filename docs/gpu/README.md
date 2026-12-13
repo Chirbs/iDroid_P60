@@ -12,6 +12,11 @@ drivers). For build instructions, architecture overview, and test commands, see
   causes, including the Qualcomm FlexRender single-subpass bug), the four-part fix in
   `gpu/patches/metal2vulkan`, ruled-out alternatives (such as
   `VK_KHR_dynamic_rendering_local_read`), compatibility invariants, and performance notes.
+- [10-bit video (`MTLPixelFormatRGB10_420_2P_PACKED`)](ten-bit-video.md) — the camera's
+  `fragmentTransformYUV` pipeline refused at colour attachment 546, where the format stops in the
+  pinned tree, why upstream refuses a pass into it at all (Metal's own store is unmeasured), and
+  the five-patch series that would hold the packed codes as planes and render into them, with
+  what a blind patch can and cannot prove.
 - [The Adreno 740 through Mesa's Turnip](adreno-740-turnip.md) — why Qualcomm's driver for the
   Snapdragon 8 Gen 2 is below metal2vulkan's floor, how `gpu-host --driver` loads Turnip through
   libadrenotools, the optional calibrated timestamps, and the `TP_UBWC_FLAG_HINT` mismatch behind
