@@ -43,12 +43,20 @@ jobs:
 
       - name: Compile
         run: |
+          # Every step's failure is an annotation: the step's log is not always to be had from
+          # the run's page, and an annotation is.
+          say() { while IFS= read -r line; do echo "::error title=javac::$line"; done; }
           JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           rm -rf build/javac && mkdir -p build/javac/gen
-          "$BT/aapt2" compile --dir app/res -o build/javac/res.zip
-          "$BT/aapt2" link -o build/javac/base.apk -I "$JAR" --manifest app/AndroidManifest.xml \
-            --java build/javac/gen --custom-package dev.idroid.panel build/javac/res.zip
+          if ! "$BT/aapt2" compile --dir app/res -o build/javac/res.zip 2>&1 | tee build/javac/aapt.log; then
+            head -25 build/javac/aapt.log | say; exit 1
+          fi
+          if ! "$BT/aapt2" link -o build/javac/base.apk -I "$JAR" --manifest app/AndroidManifest.xml \
+              --java build/javac/gen --custom-package dev.idroid.panel build/javac/res.zip \
+              2>&1 | tee build/javac/link.log; then
+            head -25 build/javac/link.log | say; exit 1
+          fi
           set +e
           javac --release 8 -Xlint:-options -cp "$JAR" -d build/javac/classes \
             $(find app/src build/javac/gen -name '*.java') > build/javac/javac.log 2>&1
@@ -56,9 +64,7 @@ jobs:
           set -e
           cat build/javac/javac.log
           if [ "$code" != 0 ]; then
-            grep ': error:' build/javac/javac.log | head -25 | while IFS= read -r line; do
-              echo "::error title=javac::$line"
-            done
+            { grep ': error:' build/javac/javac.log || head -25 build/javac/javac.log; } | head -25 | say
             exit 1
           fi
 
