@@ -49,12 +49,12 @@ jobs:
           JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           rm -rf build/javac && mkdir -p build/javac/gen
-          if ! "$BT/aapt2" compile --dir app/res -o build/javac/res.zip 2>&1 | tee build/javac/aapt.log; then
+          if ! "$BT/aapt2" compile --dir app/res -o build/javac/res.zip > build/javac/aapt.log 2>&1; then
             head -25 build/javac/aapt.log | say; exit 1
           fi
           if ! "$BT/aapt2" link -o build/javac/base.apk -I "$JAR" --manifest app/AndroidManifest.xml \
               --java build/javac/gen --custom-package dev.idroid.panel build/javac/res.zip \
-              2>&1 | tee build/javac/link.log; then
+              > build/javac/link.log 2>&1; then
             head -25 build/javac/link.log | say; exit 1
           fi
           set +e
