@@ -128,11 +128,17 @@ packed store or an acceptance that the recorded file is this tree's, not Metal's
 
 ## Status
 
-Foundation laid in this tree: the format's capabilities, the packed layout, the refusal's reason
-and the store's shape (a word at a time, round-trip exact) are documented above and at the sites
-named. The series (steps 1–5) is not written yet; the next patch starts at step 1
-(`plane_formats` + the packed decode), which is the one every later step builds on and the one
-that can be proven here by compilation and by the existing profile-valid SPIR-V checks.
+| Step | Patch | State |
+| --- | --- | --- |
+| 2 — render a pipeline into it | `0043` | **written**: `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The helper the store and load use is patch 0036's (an `RGB8_420_2P` helper draws into an `R32G32B32A32_SFLOAT` image, its format carried in the helper's parameter block, not in the image). |
+| 1 — hold the codes as planes | `0044` | next: `plane_formats` gains the packed formats over `R32Uint` planes, `PLANE_CLASS`/`handle_kind`/`shape_bits` a word-per-texel shape, the decode arms in `lower/texture/planes.rs`, and the runtime's `new_ycbcr_texture` |
+| 3 — render into the planes | — | after 1: `renders_planes`, `pass.rs`'s hard-coded `pf == RGB84202P`, and the three packed helper shaders |
+| 4 — the store's rule | — | the rule is written down (`packed_renders`' doc); the shader comes with step 3 |
+| 5 — tests | — | the translator's unit tests come with 1 and 2; the device test with 3 |
+
+Until 1 is in, a texture of the format is still refused (`Gap::TextureFormat`, cause `NotPlanes`),
+so the camera's pass would stop at the surface rather than at the pipeline. Step 2 is written
+first because it is the refusal the log shows.
 
 The `GPU patches` workflow (`.github/workflows/gpu-patches.yml`) is the gate each step has to
 pass: it clones the pinned commits, applies the whole series, checks that the patches read back
