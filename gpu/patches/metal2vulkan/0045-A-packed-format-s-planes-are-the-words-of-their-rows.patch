@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid <idroid@localhost>
+Date: Sun, 13 Dec 2026 19:39:02 +0000
+Subject: [PATCH] A packed format's planes are the words of their rows
+
+The packed formats read as codes are now held as their two planes, each a row
+of little-endian 32-bit words, three 10-bit codes to a word
+(metal::format::plane_formats, packed_words): RGB10_420_2P_PACKED -- the
+camera's 546 -- and its 4:2:2 and 4:4:4 twins, the _PQ ones and the _XR ones.
+
+The runtime's new_ycbcr_texture makes each plane's image ceil(codes / 3) words
+wide (a chroma plane ceil(width / 2) codes a row), so an x420 surface's luma
+plane of 640 codes a row is 214 words, 856 bytes, which is what the surface
+states. Where the device's linear image takes a plane's rows it is in place,
+elsewhere the counted copy, as every other plane is.
+
+The packed formats read converted or through the sRGB curve keep their codes'
+own planes (R16Unorm and RG16Unorm), and the plane texture still drops
+RenderTarget and ShaderWrite until the store into words is written: a texture
+of a packed format is held, sampled as the codes it is, and refused a pass for
+now, which is the next patch.
+
+tests: the plane formats of the nine packed code formats are words, their
+layout 3 codes to 4 bytes, and the unpacked and converted ones are unchanged.
+---
+ crates/metal2vulkan-runtime/src/texture.rs    | 15 +++-
+ crates/metal2vulkan/src/metal/format/mod.rs   |  2 +-
+ .../metal2vulkan/src/metal/format/planes.rs   | 78 +++++++++++++++++++
+ 3 files changed, 92 insertions(+), 3 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 012f66fa7447d233dd64c376317be9bf3a60f136..3b698698f7f6b68402fd8afb739283cc8ed13fbb 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -8660,7 +8660,9 @@ impl Buffer {
+         // planes at store ([`renders_planes`]). For other formats a descriptor declaring those
+         // usages beside `ShaderRead` drops them. Photos on iOS 26.1 asks for `RGB8_420_2P` with
+         // all three usages and only samples it (tiann/iDroid#193); the camera's capture asks for
+-        // one with `ShaderWrite | RenderTarget | PixelFormatView` and renders into it.
++        // `RGB10_420_2P_PACKED` (546) with `ShaderWrite | RenderTarget | PixelFormatView` and
++        // renders into it (docs/gpu/ten-bit-video.md). A packed format renders its words only
++        // once the store into them is written: until then it drops the bits as the rest do.
+         let renders = renders_planes(pf);
+         let dropped_bits = match renders {
+             true => TextureUsage::SHADER_WRITE,
+@@ -8702,9 +8704,17 @@ impl Buffer {
+             true => TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET,
+             false => TextureUsage::SHADER_READ,
+         };
++        // A packed format's planes are the words of their rows, three codes to a word
++        // (`metal::format::packed_words`): a plane's image is `ceil(codes / 3)` words wide, and a
++        // chroma plane holds a pair for each 2 x 2 texels, `ceil(width / 2)` codes a row.
++        let packed = formats::packed_words(pf);
++        let words = |codes: u32| match packed {
++            Some(words) => codes.div_ceil(words.codes_per_word),
++            None => codes,
++        };
+         let chroma = TextureDescriptor {
+             pixel_format: chroma,
+-            width: d.width.div_ceil(1 + u32::from(halved[0])),
++            width: words(d.width.div_ceil(1 + u32::from(halved[0]))),
+             height: d.height.div_ceil(1 + u32::from(halved[1])),
+             usage: plane_usage,
+             ..d
+@@ -8712,6 +8722,7 @@ impl Buffer {
+         let chroma = self.texture_over(&chroma, Reach::Views, planes[1], Unplaced::Copy, None)?;
+         let luma = TextureDescriptor {
+             pixel_format: luma,
++            width: words(d.width),
+             usage: plane_usage,
+             ..d
+         };
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+index b4e1eb563bad0856fa043b759ebbb2dccb8583b9..3ef3d9fb6432403edf6353a17e0d5a783bb305dd 100644
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -41,7 +41,7 @@ mod texel_words;
+ mod word;
+ pub use footprint::{footprint, Footprint};
+ pub(crate) use packed_codes::packed_codes;
+-pub use planes::{plane_formats, YCbCrMatrix, YCbCrRange};
++pub use planes::{packed_words, plane_formats, PackedWords, YCbCrMatrix, YCbCrRange};
+ pub use texel_words::{
+     required_storage_texel_buffer, texel_buffer_form, texel_buffer_read_write, texel_buffer_words,
+     texel_words, word_format, FieldKind, TexelBufferForm, TexelField, TexelWords, WordLayout,
+diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulkan/src/metal/format/planes.rs
+index 63e89183126ba8c04abb0ea81f2d1088a65c96a5..7cfc97137af40be6e7418e796a6f1cd5c1d32f38 100644
+--- a/crates/metal2vulkan/src/metal/format/planes.rs
++++ b/crates/metal2vulkan/src/metal/format/planes.rs
+@@ -45,6 +45,11 @@ pub enum YCbCrMatrix {
+ /// the high 10 bits of 16-bit words, and `R8Unorm` and `RG8Unorm`, a byte a code, for
+ /// `YCBCR8_420_2P`, `RGB8_420_2P`, `RGB8_444_2P` and `YCBCR8_444_2P`. `None` for every other format:
+ /// the other two-plane formats are not held so.
++///
++/// A packed 10-bit row holds three codes to a little-endian 32-bit word, so a packed format's
++/// planes are rows of `R32Uint` words ([`packed_words`]), each a texel of the plane's image: a
++/// texture of one is held as its two planes, in place where the device's linear image takes a
++/// plane's rows and copied where it does not (the rule the other planes follow).
+ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
+     let f = ycbcr_format(pf)?;
+     match (f.bits, f.packed, f.subsampling, f.reads) {
+@@ -55,6 +60,79 @@ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
+         | (8, false, ChromaSubsampling::Chroma444, YCbCrReads::Codes | YCbCrReads::Converted) => {
+             Some([PixelFormat::R8Unorm, PixelFormat::RG8Unorm])
+         }
++        // The packed formats: the words of a row, three codes to a word (`packed_words`). A code
++        // read as itself (`RGB*_2P`'s, `YCBCR10_420_2P_PACKED_PQ`'s) covers every 4:2:0, 4:2:2 and
++        // 4:4:4 one.
++        (10, true, _, YCbCrReads::Codes) => Some([PixelFormat::R32Uint, PixelFormat::R32Uint]),
+         _ => None,
+     }
+ }
++
++/// How a packed 10-bit two-plane format's planes hold their words ([`plane_formats`]): three
++/// 10-bit codes to a little-endian 32-bit word, in order, so a row of `n` codes is `ceil(n / 3)`
++/// words of 12 bytes, and the codes past a row's last (`n mod 3`, 1 or 2) are the word's bits
++/// past them: Metal's own placement of them is unmeasured (a packed pass fails on Metal, which is
++/// why upstream refused it), and this tree leaves them as it found them (`docs/gpu/ten-bit-video.md`).
++pub struct PackedWords {
++    /// The codes a word holds: 3.
++    pub codes_per_word: u32,
++    /// The bytes of a word: 4.
++    pub bytes_per_word: u32,
++}
++
++/// The layout of a packed format's planes, `None` for a format whose planes are not words
++/// ([`plane_formats`]).
++pub fn packed_words(pf: PixelFormat) -> Option<PackedWords> {
++    let f = ycbcr_format(pf)?;
++    match (f.bits, f.packed, f.reads) {
++        (10, true, YCbCrReads::Codes) => Some(PackedWords {
++            codes_per_word: 3,
++            bytes_per_word: 4,
++        }),
++        _ => None,
++    }
++}
++
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The packed formats read as codes are held as words -- `RGB10_420_2P_PACKED`, the camera's
++    /// 546, its 4:2:2 and 4:4:4 twins, the `_PQ` ones and the `_XR` ones -- and every other format
++    /// as before.
++    #[test]
++    fn a_packed_code_format_s_planes_are_its_words() {
++        use PixelFormat as P;
++        let packed = [
++            P::RGB104202PPACKED,
++            P::RGB104222PPACKED,
++            P::RGB104442PPACKED,
++            P::YCBCR104202PPACKEDPQ,
++            P::YCBCR104222PPACKEDPQ,
++            P::YCBCR104442PPACKEDPQ,
++            P::YCBCR104202PPACKEDXR,
++            P::YCBCR104222PPACKEDXR,
++            P::YCBCR104442PPACKEDXR,
++        ];
++        for pf in packed {
++            assert_eq!(plane_formats(pf), Some([P::R32Uint, P::R32Uint]), "{pf:?}");
++            let words = packed_words(pf).unwrap_or_else(|| panic!("{pf:?}"));
++            assert_eq!((words.codes_per_word, words.bytes_per_word), (3, 4), "{pf:?}");
++        }
++        // A row of 640 codes is 214 words, 856 bytes: what an `x420` surface states for a row.
++        assert_eq!(640u64.div_ceil(3) * 4, 856);
++        // The packed formats read converted or through the sRGB curve keep their codes' own
++        // planes: a 16-bit word a code, the code its high ten bits.
++        assert_eq!(plane_formats(P::YCBCR104202PPACKED), None);
++        assert_eq!(plane_formats(P::YCBCR104202PPACKEDSRGB), None);
++        assert_eq!(packed_words(P::YCBCR104202PPACKED), None);
++        // And every unpacked format is what it was.
++        assert_eq!(
++            plane_formats(P::YCBCR104202P),
++            Some([P::R16Unorm, P::RG16Unorm])
++        );
++        assert_eq!(plane_formats(P::RGB84202P), Some([P::R8Unorm, P::RG8Unorm]));
++        assert_eq!(packed_words(P::RGB84202P), None);
++    }
++}
