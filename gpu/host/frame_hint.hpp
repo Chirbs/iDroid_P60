@@ -64,7 +64,8 @@ class FrameHint {
     std::vector<int32_t> (*threads)() = nullptr;
     int64_t (*now)() = nullptr;
     int32_t (*self)() = nullptr;
-    bool (*library_thread)(int32_t tid) = nullptr;
+    bool (*library_thread)(int32_t tid) = nullptr;   // the library's, its compile pool's included
+    bool (*pool_thread)(int32_t tid) = nullptr;      // of those, its compile pool's (not a frame's)
     CreateSession create = nullptr;
     UpdateTarget update_target = nullptr;
     ReportActual report = nullptr;
@@ -116,6 +117,7 @@ class FrameHint {
     if (!seams_.now) seams_.now = &FrameHint::now_ns;
     if (!seams_.self) seams_.self = &FrameHint::self_tid;
     if (!seams_.library_thread) seams_.library_thread = &FrameHint::library_thread;
+    if (!seams_.pool_thread) seams_.pool_thread = &FrameHint::compile_pool_thread;
   }
 
   static int64_t now_ns() {
@@ -129,14 +131,25 @@ class FrameHint {
   // Whether `tid` is one of the library's threads, which wait on the host's calls: its compile
   // pool's and queues' (`reims-vgpu.*`, cut to the 15 bytes a thread's name keeps).
   static bool library_thread(int32_t tid) {
+    char comm[16] = {};
+    return thread_name(tid, comm) && strncmp(comm, "reims-vgpu", 10) == 0;
+  }
+
+  // The background shader compile pool's (`reims-vgpu.graphics-compile-0..3`): it wakes per
+  // pipeline, not per frame, and a process compiling a scene has one thread a compile.
+  static bool compile_pool_thread(int32_t tid) {
+    char comm[16] = {};
+    return thread_name(tid, comm) && strncmp(comm, "reims-vgpu.graphics-compile", 15) == 0;
+  }
+
+  static bool thread_name(int32_t tid, char* comm) {  // `comm`: 16 bytes, and read up to 15 of them
     char path[48];
     snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
-    char comm[16] = {};
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    const ssize_t n = read(fd, comm, sizeof comm - 1);
+    const ssize_t n = read(fd, comm, 15);
     close(fd);
-    return n > 0 && strncmp(comm, "reims-vgpu", 10) == 0;
+    return n > 0;
   }
 
   // Whether the hint service's functions and manager are here: looked up once.
@@ -173,7 +186,12 @@ class FrameHint {
     return max > 0 ? static_cast<size_t>(max) : 0;
   }
 
-  // This process's threads, in order.
+  // This process's threads that are a frame's: the one reporting, the host's own, and the
+  // library's queues' and window's. The library's compile pool ("reims-vgpu.graphics-compile")
+  // wakes per pipeline and not per frame, and a process may have dozens of them while a scene
+  // compiles: a session asked for all of them is what some systems refuse, and a refusal
+  // leaves no hint at all (gpu-host.log on a Huawei MNA-LX9: "the session of 32 threads was
+  // refused", and the UI then runs at the refresh its system chooses).
   static std::vector<int32_t> process_threads() {
     std::vector<int32_t> tids;
     DIR* dir = opendir("/proc/self/task");
@@ -183,6 +201,23 @@ class FrameHint {
     closedir(dir);
     std::sort(tids.begin(), tids.end());
     return tids;
+  }
+
+  // The session's threads out of `all`: this process's own and the library's queues' and
+  // window's, the compile pool's left out. A process one of whose threads the seams cannot see
+  // (`library_thread` answered for none: a test's, or one whose library is still starting) is
+  // asked for whole, as before.
+  std::vector<int32_t> frame_threads(const std::vector<int32_t>& all) const {
+    std::vector<int32_t> kept;
+    bool any_library = false;
+    for (int32_t tid : all)
+      if (seams_.library_thread(tid)) {
+        any_library = true;
+        break;
+      }
+    for (int32_t tid : all)
+      if (!(any_library && seams_.pool_thread(tid))) kept.push_back(tid);
+    return kept.empty() ? all : kept;
   }
 
   // Rank threads only on fallback. Within each group keep current members ahead of new
@@ -219,6 +254,8 @@ class FrameHint {
     std::sort(tids_.begin(), tids_.end());
     refused_ = false;
     if (count < want.size()) say_("the frame hint: the session takes %zu of the %zu threads", count, want.size());
+    if (!said_taken_) say_("the frame hint: a session of %zu of this process's threads", count);
+    said_taken_ = true;
     return true;
   }
 
@@ -227,14 +264,17 @@ class FrameHint {
     auto all = seams_.threads();
     if (all.empty() || all == all_) return;
     all_ = std::move(all);
-    if (session_ && all_ == tids_) return;
+    // The session asks for the frame's threads: the compile pool has no work in a frame, so
+    // it is what a refusal can spare, and the session must be taken for the hint to exist.
+    const std::vector<int32_t> wanted = frame_threads(all_);
+    if (session_ && wanted == tids_) return;
     if (session_ && !seams_.set_threads) {
       seams_.close(session_);
       session_ = nullptr;
     }
 
-    size_t n = all_.size();
-    if (try_threads(all_, n)) return;
+    size_t n = wanted.size();
+    if (try_threads(wanted, n)) return;
     if (n > 1) {
       const size_t cap = platform_limit();
       const auto ranked = preferred();
@@ -244,13 +284,14 @@ class FrameHint {
       }
     }
     if (!session_) tids_.clear();
-    refused(all_.size());
+    refused(wanted.size());
   }
 
   // The log's one line for a refused session, for as long as none is taken.
   void refused(size_t asked) {
     if (refused_) return;
     refused_ = true;
+    said_taken_ = false;  // (a set that changed asks anew, and says it if it takes one)
     say_("the frame hint: the session of %zu threads was refused", asked);
   }
 
@@ -272,7 +313,7 @@ class FrameHint {
   void (*say_)(const char* fmt, ...);
   std::mutex lock_;  // all below
   Seams seams_;
-  bool loaded_ = false, refused_ = false;
+  bool loaded_ = false, refused_ = false, said_taken_ = false;
   void* manager_ = nullptr;
   void* session_ = nullptr;
   std::vector<int32_t> tids_;  // the session's, sorted

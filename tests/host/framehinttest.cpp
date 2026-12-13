@@ -21,7 +21,8 @@ namespace {
 // What the test's hint service is: its cap, the sessions it takes, and this process's threads.
 struct Fake {
   std::vector<int32_t> threads;
-  std::vector<int32_t> workers;  // the library's threads among them
+  std::vector<int32_t> workers;        // the library's threads among them
+  std::vector<int32_t> frame_workers;  // the library's whose work is a frame's (the window's, a queue's)
   int32_t self = 0;
   int64_t now = 0;
   int cap = 0;                                        // 0: no advertised limit
@@ -43,6 +44,16 @@ bool seam_library_thread(int32_t tid) {
   for (int32_t worker : g->workers)
     if (worker == tid) return true;
   return false;
+}
+bool seam_frame_worker(int32_t tid) {
+  for (int32_t worker : g->frame_workers)
+    if (worker == tid) return true;
+  return false;
+}
+// Of the test's library threads, the compile pool's: `workers` less `frame_workers` (the real
+// one names them by the thread's comm, which a test's threads do not have).
+bool seam_pool_thread(int32_t tid) {
+  return seam_library_thread(tid) && !seam_frame_worker(tid);
 }
 void* seam_create(void*, const int32_t* tids, size_t size, int64_t) {
   ++g->creates;
@@ -230,6 +241,31 @@ void test_recreate_without_set_threads() {
         "without setThreads, recreate with the new full set");
 }
 
+// The library's compile pool wakes per pipeline, not per frame: a session over everything is
+// what a build without setThreads (Android 12) refuses, and a refusal leaves no hint at all.
+void test_compile_pool_is_no_frame_thread() {
+  Fake fake;
+  g = &fake;
+  fake.self = 101;
+  fake.threads = {101, 102, 201, 202};
+  fake.workers = {201, 202};  // both of the pool's
+  auto seams = test_seams();
+  seams.pool_thread = seam_pool_thread;
+  FrameHint hint(seam_say, seams, &fake);
+  second(hint);
+  check(fake.asked == std::vector<size_t>({2}),
+        "the pool's threads are not asked for: the session takes this process's own");
+  check(fake.made.size() == 1 && fake.made[0] == std::vector<int32_t>({101, 102}),
+        "and the thread reporting the frame is among them");
+  // A worker that is a frame's (the window's, a queue's) stays in the session.
+  fake.threads = {101, 102, 201, 202, 203};
+  fake.frame_workers = {203};
+  second(hint);
+  second(hint);
+  check(fake.sets == 1 && fake.set_to[0] == std::vector<int32_t>({101, 102, 203}),
+        "the library's frame workers are kept, its pool's left out");
+}
+
 }  // namespace
 
 int main() {
@@ -240,6 +276,7 @@ int main() {
   test_all_refused_is_not_retried();
   test_growth_after_a_session();
   test_recreate_without_set_threads();
+  test_compile_pool_is_no_frame_thread();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

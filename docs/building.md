@@ -57,6 +57,39 @@ scripts/build-apk.sh
 > builds use your local keystore; if you distribute a modified build, change the app name,
 > package name, and icon as required by [TRADEMARKS.md](../TRADEMARKS.md).
 
+### A copy of your own, beside the release
+
+A build of changed code cannot install over a release unless it is signed with the release's key,
+and the release's iOS is the release's own data directory. A copy stands beside it instead, with
+nothing of it: its own package name, its own key, its own user id, its own directory, and its own
+iOS, downloaded and prepared as the app's guide does it.
+
+```sh
+scripts/fork-key.sh                              # once: makes the copy's signing key
+IDROID_FORK=1 IDROID_LABEL="iDroid Fork" scripts/build-apk.sh
+adb install build/apk/idroid.apk
+```
+
+Or from a run: Actions → APK → Run workflow, with `fork` ticked.
+
+**Why it does not touch the release.** A copy's manifest carries no `android:sharedUserId`, so the
+system gives it a user id, a data directory and a process list of its own: it cannot read, write or
+stop anything of another app, and the release's iOS is untouched and stays where it is. The guide
+in the copy has no "use another app's iOS" step at all: an app with a user id of its own is alone
+in it, so there is nothing to offer (`app/.../SharedRoot.java`).
+
+**Updates.** Every build of the copy is signed with the key `scripts/fork-key.sh` made, so each
+one installs over the last one (`adb install -r`, or tapping the APK). The key and its passwords
+are the one thing to keep: `build/fork.key.txt` holds the passwords, and the script prints the
+four repository secrets — `FORK_KEYSTORE` (the keystore, base64), `FORK_KEYSTORE_PASS`,
+`FORK_KEY_PASS` and `FORK_KEY_ALIAS` — which is what makes a run's builds installable over each
+other. A run without them still builds, and names its artifact `…-noupdate`: that build installs
+over nothing, not even itself. The same four are `IDROID_KEYSTORE`, `IDROID_KEYSTORE_PASS`,
+`IDROID_KEY_PASS` and `IDROID_KEY_ALIAS` for a build made on this machine.
+
+**Space and time.** The copy downloads the firmware (~11 GB) and unpacks it (~28 GB) into its own
+directory, exactly once, in its own guide. The release's copy is not reused, and not needed.
+
 ## Deploying from a computer (`scripts/demo.sh`)
 
 ```sh

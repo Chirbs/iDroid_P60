@@ -30,6 +30,12 @@ final class GuestFiles {
     private GuestFiles() { }
 
     static void install(Context c, File root) {
+        // Written into another app's root (SharedRoot): its files are that app's user's, and this
+        // one may not write them. The iOS there already has what its own app put in it.
+        if (!root.canWrite()) {
+            Log.i(TAG, "the shared root is another app's: the daemons in it are that app's");
+            return;
+        }
         Device device = Device.current(c);
         if (device == Device.MAC) {
             daemonJobs(c, root);

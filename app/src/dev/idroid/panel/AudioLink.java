@@ -5,6 +5,7 @@ package dev.idroid.panel;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
+import android.util.Log;
 
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -19,6 +20,7 @@ import java.nio.ByteOrder;
  * samples only while something plays there. Reconnects for as long as it runs.
  */
 final class AudioLink {
+    private static final String TAG = "iDroidAudio";
     private static final int FORMAT = 0x55414449;  // 'IDAU'
 
     private volatile boolean running = true;
@@ -81,16 +83,25 @@ final class AudioLink {
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build();
                 track.play();
+                Log.i(TAG, "playing " + rate + " Hz, " + channels + " channels, 16 bits");
                 byte[] samples = new byte[tenth / 10];  // 10 ms
                 final int target = rate * 8 / 100;      // frames the track should have ahead: 80 ms
                 byte[] cushion = new byte[target * frame];  // that much silence
                 float level = 0;                        // frames it has, averaged over half a second
                 int written = 0;                        // frames given to it (wraps, as its position does)
                 int playing = rate;                     // the rate it plays at
+                // What went wrong with it, once in five seconds and only where something did:
+                // a track that keeps running dry (samples late or never), and one that is far
+                // behind (its sound dropped). A link that plays and says nothing more is the
+                // one the phone's server is feeding.
+                int framesIn = 0, dry = 0, skips = 0;
+                long since = android.os.SystemClock.elapsedRealtime();
                 while (running) {
                     in.readFully(samples);
+                    framesIn += samples.length / frame;
                     int ahead = written - track.getPlaybackHeadPosition();
                     if (ahead <= 0) {
+                        ++dry;
                         // Sound starts, or the track ran dry: samples arrive a cycle of the
                         // phone's mixer at a time and not evenly, so the track gets a head
                         // start, or it would run dry at every late cycle from here on.
@@ -101,6 +112,7 @@ final class AudioLink {
                         // rather than the sound staying late.
                         int skip = Math.min(in.available(), ahead * frame + in.available() - tenth);
                         skip -= skip % frame;
+                        skips += skip / frame;
                         while (skip > 0) skip -= in.skipBytes(Math.min(skip, samples.length));
                     }
                     // The phone's clock and this device's are not one (the emulator's differ
@@ -116,9 +128,17 @@ final class AudioLink {
                     int w = track.write(samples, 0, samples.length);
                     if (w < 0) throw new IOException("AudioTrack: " + w);
                     written += w / frame;
+                    long at = android.os.SystemClock.elapsedRealtime();
+                    if ((dry > 0 || skips > 0) && at - since >= 5000) {
+                        Log.i(TAG, "in " + (at - since) / 1000 + " s: " + framesIn + " frames in, "
+                                + dry + " dry, " + skips + " skipped behind");
+                        since = at;
+                        framesIn = dry = skips = 0;
+                    }
                 }
             } catch (IOException | RuntimeException e) {
                 // Not running yet, gone, or no way to play this: try again.
+                Log.w(TAG, "the audio link: " + e);
             } finally {
                 synchronized (this) {
                     socket = null;

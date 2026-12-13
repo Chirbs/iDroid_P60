@@ -202,6 +202,9 @@
     <string name="diag_ended">Ended</string>
     <string name="diag_host">Available RAM  %1$d / %2$d MiB\nAndroid thermal status  %3$s</string>
     <string name="diag_boot">Boot elapsed  %1$s\nProcess started  %2$s\nPanel connected  %3$s\nFirst frame observed  %4$s\nHome ready signal  %5$s\nRendering requested  %9$s\n\nTime since last frame  %6$s\nLast sample  %7$s fps (%8$s ago)\n\nSampled while the panel is visible. Static content can have zero updates.</string>
+    <string name="diag_quiet">Nothing refused by the GPU host in this boot\'s log.</string>
+    <string name="diag_refused">Refused by the GPU host (%1$d of %2$d lines):\n%3$s</string>
+    <string name="diag_nolog">No GPU host log yet (files/gpu-host.log).</string>
     <string-array name="diag_heat"><item>None</item><item>Light</item><item>Moderate</item><item>Severe</item><item>Critical</item><item>Emergency</item><item>Shutdown</item></string-array>
 
     <string name="exit_title">Last guest failure</string>
@@ -212,4 +215,13 @@
     <string name="exit_launch">Kernel launch failed</string>
     <string name="exit_status">Guest exited after %1$d s (status %2$d)\nLast log category (may be unrelated) — %3$s</string>
     <string-array name="exit_categories"><item>unknown</item><item>guest breakpoint</item><item>panic</item><item>abort</item><item>exit</item></string-array>
+    <!-- Another copy of iDroid's installed iOS (SetupActivity, SharedRoot): an app built beside the
+         project's own (scripts/build-apk.sh, IDROID_FORK) runs the iOS already installed for that
+         one, read through run-as, instead of downloading and unpacking a second. -->
+    <string name="shared_root_body">A copy of iDroid on this phone has an iOS installed. This one can run that one instead of downloading and unpacking its own: the two share it, one at a time.</string>
+    <string name="shared_root_on">Running the iOS at %1$s, installed for another copy of iDroid.</string>
+    <string name="shared_root_off">Use this copy\'s own iOS instead</string>
+    <string name="shared_root_use">Run the iOS at %1$s</string>
+    <string name="settings_guide">Setup guide</string>
+    <string name="settings_guide_detail">The firmware, the permissions and the first start</string>
 </resources>

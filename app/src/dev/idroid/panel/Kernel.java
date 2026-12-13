@@ -40,9 +40,27 @@ final class Kernel {
         return Device.current(c).home(c);
     }
 
+    /**
+     * The iOS this app runs: the root of another copy of iDroid where it shares one
+     * (SharedRoot), else the root of its own directory.
+     */
+    static File root(Context c) {
+        File shared = SharedRoot.root(c);
+        return shared != null ? shared : new File(home(c), "root");
+    }
+
+    /**
+     * The libikernel.so this app executes: the one in its package. Not this app's files
+     * directory, which two copies of one user id share (they would find each other's ikernel,
+     * and the one an update shook under its feet).
+     */
+    static File ikernel(Context c) {
+        return new File(c.getApplicationInfo().nativeLibraryDir, "libikernel.so");
+    }
+
     /** Is the firmware's root file system in place (scripts/demo.sh puts it there)? */
     static boolean hasFirmware(Context c) {
-        return new File(home(c), "root/sbin/launchd").exists();
+        return new File(root(c), "sbin/launchd").exists();
     }
 
     /** Boots iOS unless it is running already (from this or an earlier app process). */
@@ -62,18 +80,19 @@ final class Kernel {
         File home = home(c);
         java.util.List<String> extra = lines(new File(home, "ikernel.args"));
         Integer override = overridePort(extra);
-        int port = override != null ? override : freePorts();
+        int port = override != null ? override : freePorts(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
-        String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
-        cmd.add(ikernel);
+        cmd.add(ikernel(c).getPath());
         cmd.add("--root");
-        cmd.add(new File(home, "root").getPath());
+        cmd.add(root(c).getPath());
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
-        GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
+        // The speaker's driver, the app installer, an 8-bit framebuffer: into the root this boot
+        // runs, which is the shared one where this app shares another's.
+        GuestFiles.install(c, root(c));
         // Hardware rendering, where the GPU's host starts.
         Device device = Device.current(c);
         PhoneDisplay display = null;
@@ -132,7 +151,7 @@ final class Kernel {
             ExitReport.watch(c, process);
             panelPort = port;
             savePort(c, port);
-            Log.i(TAG, "booted: " + ikernel);
+            Log.i(TAG, "booted: " + ikernel(c));
             return State.RUNNING;
         } catch (IOException e) {
             return launchFailed(c, boot, "cannot start ikernel", e);
@@ -318,23 +337,29 @@ final class Kernel {
      * The port for a boot's panel link: PanelLink.PORT where it and the one after it (the
      * speaker's) can be bound, else the first such pair after them. The system killAll just
      * ended may hold its sockets a moment longer, so the usual pair is given a second.
+     *
+     * <p>A copy built as its own package (scripts/build-apk.sh, IDROID_FORK) starts past its own
+     * package's place in the list, so that two copies that are both running do not take each
+     * other's links before either has bound one: that can be the same pair, and the first one
+     * to bind it would be the one whose system the other's app then serves.
      */
-    private static int freePorts() {
+    private static int freePorts(Context c) {
+        final int first = PanelLink.PORT + PanelLink.firstStep(c.getPackageName()) * STEP;
         long deadline = android.os.SystemClock.uptimeMillis() + 1000;
-        while (!canBind(PanelLink.PORT) || !canBind(PanelLink.PORT + 1)) {
+        while (!canBind(first) || !canBind(first + 1)) {
             if (android.os.SystemClock.uptimeMillis() < deadline) {
                 android.os.SystemClock.sleep(50);
                 continue;
             }
-            for (int port = PanelLink.PORT + 2; port < PanelLink.PORT + 34; port += 2) {
+            for (int port = first + 2; port < first + 34; port += 2) {
                 if (canBind(port) && canBind(port + 1)) {
-                    Log.w(TAG, "another program has port " + PanelLink.PORT + ": the panel link on " + port);
+                    Log.w(TAG, "another program has port " + first + ": the panel link on " + port);
                     return port;
                 }
             }
             break;  // none: as before, and ikernel.log says that it cannot listen
         }
-        return PanelLink.PORT;
+        return first;
     }
 
     private static boolean canBind(int port) {
@@ -459,4 +484,7 @@ final class Kernel {
      * time still reaches the last write.
      */
     private static final long HOST_EXIT_MS = 3000;
+
+    /** How far apart two copies' pairs of links start (each pair is the panel's and the speaker's). */
+    private static final int STEP = 8;
 }

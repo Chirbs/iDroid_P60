@@ -1,0 +1,62 @@
+# Makes the signing key of a copy of the app (scripts/build-apk.sh, IDROID_FORK) and shows what to
+# put in the repository's secrets, so that every build of the copy installs over the last one.
+#
+#   Actions -> Fork key -> Run workflow
+#
+# The run's page (its summary) has the four values, and the keystore is an artifact of the run:
+#
+#   FORK_KEYSTORE       the base64 of the keystore (one long line)
+#   FORK_KEYSTORE_PASS  the store password
+#   FORK_KEY_PASS       the key's password (the same)
+#   FORK_KEY_ALIAS      the key's name in the keystore
+#
+# They go in Settings -> Secrets and variables -> Actions -> New repository secret. Once they are
+# there, every APK built the same way goes over the one before it. Keep the keystore: without it
+# (and its passwords) a build installs over nothing, not even itself.
+name: Fork key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  make:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - name: Make the key
+        run: |
+          set -e
+          mkdir -p build
+          # Random, and only letters and digits: easy to select in a box, and no shell quoting to
+          # get wrong in a secret.
+          PASS="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
+          keytool -genkeypair -keystore build/fork.keystore -storepass "$PASS" -keypass "$PASS" \
+            -alias fork -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid fork" >/dev/null 2>&1
+          B64="$(base64 < build/fork.keystore | tr -d '\n')"
+          {
+            echo "## The copy's signing key"
+            echo
+            echo "Make four repository secrets (Settings -> Secrets and variables -> Actions),"
+            echo "each the value after its name:"
+            echo
+            echo '```'
+            echo "FORK_KEYSTORE=$B64"
+            echo "FORK_KEYSTORE_PASS=$PASS"
+            echo "FORK_KEY_PASS=$PASS"
+            echo "FORK_KEY_ALIAS=fork"
+            echo '```'
+            echo
+            echo "The keystore itself is this run's artifact (\`fork.keystore\`). Keep it: a build"
+            echo "signed with another key installs over nothing, and a key cannot be made again."
+            echo
+            echo "This page is public to anyone who can see this repository's actions; the key is"
+            echo "a signing key of a copy of an open-source app, not a secret of anyone's account."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fork.keystore
+          path: build/fork.keystore

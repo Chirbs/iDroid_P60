@@ -199,6 +199,9 @@
     <string name="diag_ended">已结束</string>
     <string name="diag_host">可用内存  %1$d / %2$d MiB\n安卓温控状态  %3$s</string>
     <string name="diag_boot">启动至今  %1$s\n进程启动  %2$s\n面板连接  %3$s\n首次观测到画面  %4$s\n桌面就绪信号  %5$s\n请求渲染模式  %9$s\n\n距上次画面更新  %6$s\n最近采样  %7$s fps（%8$s 前）\n\n仅面板可见时采样。静止画面可能没有更新。</string>
+    <string name="diag_quiet">本次启动的日志中 GPU 主机没有拒绝任何管线。</string>
+    <string name="diag_refused">GPU 主机拒绝的管线（%1$d / %2$d 行）：\n%3$s</string>
+    <string name="diag_nolog">还没有 GPU 主机的日志（files/gpu-host.log）。</string>
     <string-array name="diag_heat"><item>正常</item><item>轻度</item><item>中度</item><item>严重</item><item>临界</item><item>紧急</item><item>关机</item></string-array>
 
     <string name="exit_title">最近一次客体异常</string>
@@ -209,4 +212,13 @@
     <string name="exit_launch">内核启动失败</string>
     <string name="exit_status">客体运行 %1$d 秒后退出（状态码 %2$d）\n最后的日志类别（可能无关）— %3$s</string>
     <string-array name="exit_categories"><item>未知</item><item>客体断点</item><item>内核错误</item><item>异常中止</item><item>进程退出</item></string-array>
+    <!-- 另一份 iDroid 已安装的 iOS（SetupActivity、SharedRoot）：与本项目并列构建的另一份应用
+         （scripts/build-apk.sh、IDROID_FORK）通过 run-as 读取并使用那份已安装的 iOS，而不必再下载、
+         解包一份。 -->
+    <string name="shared_root_body">本机另一份 iDroid 已经安装了 iOS。本份可以直接运行那一份，而不必再下载、解包自己的：两者共用同一个 iOS，同时只能运行一个。</string>
+    <string name="shared_root_on">正在使用 %1$s 上的 iOS，它属于另一份 iDroid。</string>
+    <string name="shared_root_off">改回使用本份自己的 iOS</string>
+    <string name="shared_root_use">运行 %1$s 上的 iOS</string>
+    <string name="settings_guide">设置向导</string>
+    <string name="settings_guide_detail">固件、权限与首次启动</string>
 </resources>

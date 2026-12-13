@@ -566,6 +566,21 @@ int listen_unix(const char* path, const char* name) {
 
 constexpr uint32_t kAudioMagic = 0x55414449;  // 'IDAU'
 
+namespace {
+// The peer's address, for a log line: which of this process's own connections it is (the app's
+// audio link is its own, so this says the app's rather than the daemon's).
+std::string peer_name(int fd) {
+  sockaddr_in sa{};
+  socklen_t len = sizeof sa;
+  if (getpeername(fd, reinterpret_cast<sockaddr*>(&sa), &len) != 0) return "?";
+  char host[16];
+  if (!inet_ntop(AF_INET, &sa.sin_addr, host, sizeof host)) return "?";
+  char name[40];
+  snprintf(name, sizeof name, "%s:%u", host, ntohs(sa.sin_port));
+  return name;
+}
+}  // namespace
+
 // What the guest's driver writes to `in` (one record per write), out to the socket's
 // client. Ends when the guest has closed the device.
 void* audio_main(void* arg) {
@@ -592,12 +607,33 @@ void* audio_main(void* arg) {
   size_t may_lag = 0;           // bytes a client may be behind before it loses cycles (200 ms)
   int client = -1;
   bool client_has_format = false;
+  std::string client_name;      // its address, as the log says it
   std::vector<uint8_t> out;     // what the client's socket has not taken yet
   std::vector<uint8_t> record(1 << 16);
   auto drop_client = [&] {
-    if (client >= 0) close(client);
+    if (client >= 0) {
+      close(client);
+      logf("ikernel: speaker: %s left the link", client_name.c_str());
+    }
     client = -1;
     out.clear();
+  };
+  // What the link has done since it last said: the cycles it took from the guest, those with
+  // no client to give them to, and those a client was too far behind for. Said as one line
+  // while there is something to say: a guest that mixes into a link nobody reads is silent in
+  // the app, and its log then says which of the two it was.
+  uint64_t written = 0, unread = 0, behind = 0;
+  uint64_t metered_ms = now_ms();
+  auto meter = [&] {
+    const uint64_t now = now_ms();
+    // A link that keeps up says so once in five seconds; one that is not, every second.
+    if (now - metered_ms < (unread || behind ? 1000 : 5000)) return;
+    metered_ms = now;
+    if (written || unread || behind)
+      logf("ikernel: speaker: %llu cycles the last second to %s (%llu before a client, %llu behind)",
+           (unsigned long long)written, client >= 0 ? client_name.c_str() : "no client",
+           (unsigned long long)unread, (unsigned long long)behind);
+    written = unread = behind = 0;
   };
   while (true) {
     if (client >= 0 && !client_has_format && format[0]) {
@@ -619,9 +655,14 @@ void* audio_main(void* arg) {
     pollfd fds[3] = {{in, POLLIN, 0},
                      {ls, POLLIN, 0},
                      {client, static_cast<short>(POLLIN | (out.empty() ? 0 : POLLOUT)), 0}};
-    if (poll(fds, 3, -1) < 0) {
+    const int ready = poll(fds, 3, 100);  // (the meter's second's line while nothing happens)
+    if (ready < 0) {
       if (errno == EINTR) continue;
       break;
+    }
+    if (ready == 0) {
+      meter();
+      continue;
     }
     if (fds[2].revents & (POLLIN | POLLHUP | POLLERR)) {
       // A client sends nothing: this is its end of the connection closing.
@@ -637,6 +678,11 @@ void* audio_main(void* arg) {
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         client = fd;
         client_has_format = false;
+        client_name = peer_name(fd);
+        // Who takes the speaker, and from when: a game that never appears here has not asked
+        // audiomxd for a device yet, and one that appears and writes nothing is silent by its
+        // own session's doing (a category that obeys the ring/silent switch, a volume of 0).
+        logf("ikernel: speaker: a client takes the link (%s)", client_name.c_str());
       }
     }
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -658,7 +704,13 @@ void* audio_main(void* arg) {
         logf("ikernel: speaker: %u Hz, %u channels, %u bits", f[1], f[2], f[3]);
       } else if (client >= 0 && client_has_format && out.size() <= may_lag) {
         out.insert(out.end(), record.data(), record.data() + r);
+        ++written;
+      } else if (client < 0 || !client_has_format) {
+        ++unread;
+      } else {
+        ++behind;
       }
+      meter();
     }
   }
   drop_client();

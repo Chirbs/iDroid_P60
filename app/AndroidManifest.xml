@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.idroid.panel">
+    package="dev.idroid.panel"
+    android:sharedUserId="dev.idroid.panel">
     <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
+    <!-- sharedUserId: the app's user, fixed at install time. A copy built as another package
+         (scripts/build-apk.sh, IDROID_FORK) carries none: its own user id, directory and iOS are
+         what make it unable to touch this one (docs/building.md). The id is here for a build
+         signed with this app's key that is to run this app's iOS instead of its own
+         (app/.../SharedRoot.java): one user id is one key. -->
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -53,6 +59,7 @@
             android:name=".SetupActivity"
             android:exported="false"
             android:theme="@style/Theme.Idroid"
+            android:taskAffinity="dev.idroid.panel.guide"
             android:screenOrientation="portrait" />
         <!-- The logs' archives, to the app they are shared with (LogShare). -->
         <provider

@@ -242,6 +242,13 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.diag_title), null, v -> diagnostics.show(this));
         row(g, getString(R.string.exit_title), getString(R.string.exit_detail), v -> ExitReport.preview(this));
         g = group(null);
+        // The guide again: its firmware step is where a copy of iDroid is pointed at the iOS
+        // another one has installed (SetupActivity, SharedRoot), and where a phone's setup is
+        // redone. In a task of its own, like the settings': leaving iOS's where it is.
+        row(g, getString(R.string.settings_guide), getString(R.string.settings_guide_detail),
+                v -> startActivity(new android.content.Intent(this, SetupActivity.class)
+                        .putExtra(SetupActivity.EXTRA_FIRMWARE, true)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)));
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
     }

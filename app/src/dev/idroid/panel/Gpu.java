@@ -31,8 +31,15 @@ import java.util.zip.ZipFile;
  */
 final class Gpu {
     private static final String TAG = "iDroid";
-    /** The host's socket, in the abstract namespace: this app's processes alone may connect. */
-    private static final String SOCKET = "@dev.idroid.panel.gpu";
+    /**
+     * The host's socket, in the abstract namespace: this app's processes alone may connect. It
+     * is the package's, so that a copy built as another package (scripts/build-apk.sh,
+     * IDROID_FORK) beside this one does not hold this one's socket while it runs.
+     */
+    private static String socket(Context c) {
+        return "@" + c.getPackageName() + ".gpu";
+    }
+
     /** The Metal bundle: the phone's, the watch's, and macOS's (Contents/MacOS layout). */
     private static final String BUNDLE = "assets/gpu/reims-graphics.bundle/";
     private static final String WATCH_BUNDLE = "assets/gpu-watch/reims-graphics.bundle/";
@@ -99,12 +106,12 @@ final class Gpu {
         new File(dir, "tmp").mkdirs();
         try {
             Device device = Device.current(c);
-            File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
+            File bundleDst = new File(Kernel.root(c), "System/Library/Extensions/reims-graphics.bundle");
             String bundleAsset = device == Device.WATCH ? WATCH_BUNDLE : device == Device.MAC ? MAC_BUNDLE : BUNDLE;
-            if (!installBundle(c, bundleAsset, bundleDst)) {
-                boolean hasMacBundle = device == Device.MAC
-                        && new File(bundleDst, "Contents/MacOS/reims-graphics").exists();
-                if (!hasMacBundle) return Collections.emptyList();
+            // A shared root is another app's user's: its bundle is that app's, put there by it, and
+            // this one may not write it. It is still what this boot's guest loads.
+            if (Kernel.root(c).canWrite() && !installBundle(c, bundleAsset, bundleDst)) {
+                return Collections.emptyList();
             }
             log.delete();
             boolean watch = Device.current(c) == Device.WATCH;
@@ -131,15 +138,15 @@ final class Gpu {
                 } else if (display != null) {
                     Collections.addAll(cmd, "--mode", display.mode());
                 } else if (device != Device.WATCH) {
-                    int[] panel = panel(home);
+                    int[] panel = panel(c);
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
-                Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
+                Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", socket(c));
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
-                if (listens(p, log, from, SOCKET)) {
+                if (listens(p, log, from, socket(c))) {
                     Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
                             + (small ? ", for the apps alone" : "") + ")");
                     remember(c, home, turnip);
@@ -183,10 +190,10 @@ final class Gpu {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
-                Collections.addAll(cmd, "-v", SOCKET + "-probe");
+                Collections.addAll(cmd, "-v", socket(c) + "-probe");
                 long from = log.length();
                 Process p = launch(cmd, dir, log, pass == 1);
-                boolean up = listens(p, log, from, SOCKET + "-probe");
+                boolean up = listens(p, log, from, socket(c) + "-probe");
                 boolean ended = end(p);
                 if (up) {
                     remember(c, home, turnip);
@@ -309,9 +316,9 @@ final class Gpu {
      * The panel the guest draws, from the identity the firmware's preparation wrote
      * (kernel/identity.cpp), or null where there is none or it is the default's.
      */
-    private static int[] panel(File home) {
+    private static int[] panel(Context c) {
         int w = 0, h = 0;
-        for (String line : Kernel.lines(new File(home, "root/System/Library/Caches/idroid/identity"))) {
+        for (String line : Kernel.lines(new File(Kernel.root(c), "System/Library/Caches/idroid/identity"))) {
             try {
                 if (line.startsWith("panel_width=")) w = Integer.parseInt(line.substring(12).trim());
                 else if (line.startsWith("panel_height=")) h = Integer.parseInt(line.substring(13).trim());
@@ -353,13 +360,13 @@ final class Gpu {
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c, File home) {
         List<String> o = new ArrayList<>();
-        Collections.addAll(o, "--gpu", SOCKET);
+        Collections.addAll(o, "--gpu", socket(c));
         // cameracaptured is off the GPU only with no ISP provider: with one, its Metal
         // device is what preview draws through, and excluding it crash-loops the daemon
         // ('Output can't be nil'). The retry cost of its refused pipelines (hundreds of
         // creations a second, each a full translation in the host) is handled host-side,
         // where gpu-host caches refused pipeline creates instead of re-translating them.
-        File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
+        File cameraProvider = new File(Kernel.root(c), "System/Library/MediaCapture/ISP.mediacapture");
         if (!cameraProvider.isFile())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         if (Device.current(c) != Device.MAC) {

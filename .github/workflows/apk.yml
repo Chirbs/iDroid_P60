@@ -16,6 +16,11 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      fork:
+        description: 'A copy beside the official app (IDROID_FORK=1, docs/building.md)'
+        type: boolean
+        default: false
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -28,6 +33,41 @@ permissions:
   contents: read
 
 jobs:
+  # The app's Java on its own (seconds, not the build's minutes): its errors are what a change to
+  # app/src most often gets wrong, and they are on the run's page as annotations.
+  javac:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compile
+        run: |
+          # Every step's failure is an annotation: the step's log is not always to be had from
+          # the run's page, and an annotation is.
+          say() { while IFS= read -r line; do echo "::error title=javac::$line"; done; }
+          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          rm -rf build/javac && mkdir -p build/javac/gen
+          if ! "$BT/aapt2" compile --dir app/res -o build/javac/res.zip > build/javac/aapt.log 2>&1; then
+            head -25 build/javac/aapt.log | say; exit 1
+          fi
+          if ! "$BT/aapt2" link -o build/javac/base.apk -I "$JAR" --manifest app/AndroidManifest.xml \
+              --java build/javac/gen --custom-package dev.idroid.panel build/javac/res.zip \
+              > build/javac/link.log 2>&1; then
+            head -25 build/javac/link.log | say; exit 1
+          fi
+          set +e
+          javac --release 8 -Xlint:-options -cp "$JAR" -d build/javac/classes \
+            $(find app/src build/javac/gen -name '*.java') > build/javac/javac.log 2>&1
+          code=$?
+          set -e
+          cat build/javac/javac.log
+          if [ "$code" != 0 ]; then
+            { grep ': error:' build/javac/javac.log || head -25 build/javac/javac.log; } | head -25 | say
+            exit 1
+          fi
+
   build:
     runs-on: xcode-27
     timeout-minutes: 120
@@ -139,12 +179,33 @@ jobs:
           python3 -m pip install --user --break-system-packages mako packaging pyyaml
           PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" scripts/build-gpu.sh driver
 
+      # The key a package is signed with is the one its updates must have: a build signed with a
+      # key made for the run installs over nothing, not even the build before it. So a copy's key
+      # is its own secret pair (scripts/fork-key.sh makes it): FORK_KEYSTORE (base64) and
+      # FORK_KEYSTORE_PASS, FORK_KEY_PASS is the same where unset. A fork run without them builds
+      # and says, in the annotation and in the artifact's name, that nothing installs over it.
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          FORK_KEYSTORE: ${{ secrets.FORK_KEYSTORE }}
+          FORK_PASS: ${{ secrets.FORK_KEYSTORE_PASS }}
+          FORK_KEY_PASS: ${{ secrets.FORK_KEY_PASS }}
+          FORK: ${{ inputs.fork && '1' || '' }}
         run: |
           mkdir -p build
-          if [ -n "$KEYSTORE" ]; then
+          if [ -n "$FORK" ]; then
+            if [ -n "$FORK_KEYSTORE" ]; then
+              echo "$FORK_KEYSTORE" | base64 --decode > build/fork.keystore
+              { echo "IDROID_KEYSTORE=build/fork.keystore"
+                echo "IDROID_KEYSTORE_PASS=$FORK_PASS"
+                echo "IDROID_KEY_PASS=${FORK_KEY_PASS:-$FORK_PASS}"
+                echo "IDROID_KEY_ALIAS=${FORK_KEY_ALIAS:-fork}"
+              } >> "$GITHUB_ENV"
+            else
+              echo "::warning::no FORK_KEYSTORE secret: this build installs over no other (scripts/fork-key.sh)"
+              echo "ephemeral" > build/fork-key.txt
+            fi
+          elif [ -n "$KEYSTORE" ]; then
             echo "$KEYSTORE" | base64 --decode > build/debug.keystore
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
@@ -153,15 +214,53 @@ jobs:
           fi
 
       - name: APK
+        env:
+          # A copy of its own, for a phone that has the official app's iOS (docs/building.md):
+          # a dispatch with the box ticked builds one; every other run builds the app.
+          IDROID_FORK: ${{ github.event_name == 'workflow_dispatch' && inputs.fork && '1' || '' }}
+          IDROID_LABEL: ${{ inputs.fork && 'iDroid Fork' || '' }}
         run: |
-          scripts/build-apk.sh | tee build/apk.log
+          # The errors as annotations: a build of everything is minutes long, and the run's log
+          # is not always to be had, while an annotation is on the run's own page.
+          # (stderr too: the compiler's errors are there, and the log is what is read below)
+          if ! ( set -o pipefail; scripts/build-apk.sh 2>&1 | tee build/apk.log ); then
+            # (no file: the line may have colons of its own, and its words are what is needed)
+            grep -E ': error:|^build-apk.sh: ' build/apk.log | head -20 | while IFS= read -r line; do
+              echo "::error title=APK::$line"
+            done
+            tail -40 build/apk.log | while IFS= read -r line; do
+              echo "::error title=APK::$line"
+            done
+            exit 1
+          fi
           # Every part is in it: build-apk.sh only warns about a missing one.
-          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          if grep '^build-apk.sh: no' build/apk.log; then
+            grep '^build-apk.sh: no' build/apk.log | while IFS= read -r line; do
+              echo "::error title=APK::$line"
+            done
+            exit 1
+          fi
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
+          # A copy signed with a key made for this run is named so: it installs over nothing.
+          [ ! -f build/fork-key.txt ] || NAME="$NAME-noupdate"
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
           (cd out && shasum -a 256 "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      # A failure's log: the run's own log is not always to be had, and build/apk.log has the
+      # compiler's and the linker's words in it. The step's summary is read on the run's page.
+      - name: What the build said
+        if: failure()
+        run: |
+          {
+            echo '```'
+            grep -E ': error:|error:|^build-apk.sh: ' build/apk.log | head -40
+            echo '...'
+            tail -40 build/apk.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat build/apk.log | tail -60
 
       - uses: actions/upload-artifact@v7
         with:

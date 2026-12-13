@@ -28,6 +28,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
 import java.util.Locale;
 
 /**
@@ -38,6 +39,8 @@ import java.util.Locale;
  */
 public final class SetupActivity extends Activity {
     private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
+    /** Opened from Settings for the firmware step (and, where there is one, a shared iOS). */
+    static final String EXTRA_FIRMWARE = "firmware";
 
     private Ui ui;
     private int WHITE, GREY, GREEN, AMBER, RED, CARD;  // the palette (Ui), under the names the code reads
@@ -105,6 +108,7 @@ public final class SetupActivity extends Activity {
         setContentView(root);
 
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
+        else if (getIntent().getBooleanExtra(EXTRA_FIRMWARE, false)) step = Step.FIRMWARE;
         else if (DownloadService.running()) step = Step.FIRMWARE;
         else if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) step = Step.BACKGROUND;
         else if (Setup.needsMacGuide(this)) step = Step.FIRST_BOOT;
@@ -441,6 +445,34 @@ public final class SetupActivity extends Activity {
                 + "/" + (FirmwareDownload.have(this) == 0);
     }
 
+    /**
+     * The iOS this app runs when it is not its own package's (SharedRoot): a build signed with
+     * the phone's app key, installed with its user id, runs the root the other has. A copy with
+     * a key of its own has no such root to name, and this says nothing at all.
+     */
+    private void sharedRootRow(boolean sharing) {
+        if (sharing) {
+            text(body, getString(R.string.shared_root_on, SharedRoot.root(this).getPath()), 13, GREY);
+            button(body, getString(R.string.shared_root_off), v -> {
+                SharedRoot.forget(this);
+                render();
+            });
+            return;
+        }
+        java.util.List<File> others = SharedRoot.others(this);
+        // An app with a user id of its own is alone in it: no other package's root to offer, and
+        // nothing to say about one (a copy is that, and its iOS is its own or a download away).
+        if (others.isEmpty()) return;
+        text(body, getString(R.string.shared_root_body), 15, WHITE);
+        for (File root : others) {
+            button(body, getString(R.string.shared_root_use, root.getPath()), v -> {
+                if (!SharedRoot.configure(this, root)) return;
+                Setup.markDone(this);  // the other copy's guide has been through, and this ran it
+                go(Step.FIRST_BOOT);
+            });
+        }
+    }
+
     /** The install's step, in words (the notification shows it too). */
     static String installStep(android.content.Context c) {
         String step = FirmwareInstall.stepName();
@@ -459,9 +491,14 @@ public final class SetupActivity extends Activity {
         firmwareShape = firmwareShape();
         if (Kernel.hasFirmware(this)) {
             item(R.string.firmware_title, getString(R.string.firmware_installed), GREEN);
+            if (SharedRoot.root(this) != null) sharedRootRow(true);
             return;
         }
         next.setEnabled(false);
+        // Before a download of ~11 GB and an unpacking of ~28 GB: an iOS a build of this app with
+        // the phone's key may run instead (SharedRoot), which a copy with a key of its own never
+        // has, and then says nothing.
+        sharedRootRow(false);
         String total = Setup.bytes(FirmwareDownload.total(this));
         Device device = Device.current(this);
         text(body, getString(R.string.firmware_body, device.version, device.build, device.name, total, device.system), 16, WHITE);

@@ -129,8 +129,13 @@ enum Device {
         return new Device[] {PHONE, PAD, MAC, WATCH};
     }
 
-    /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */
+    /**
+     * Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no
+     * directory). The device this app is now has the root it boots, which is the shared one
+     * where this app runs another copy's iOS (Kernel.root).
+     */
     boolean installed(Context c) {
+        if (this == current(c)) return Kernel.hasFirmware(c);
         File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
         return new File(home, "root/sbin/launchd").exists();
     }
