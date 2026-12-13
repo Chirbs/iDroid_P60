@@ -165,8 +165,11 @@
     <string name="settings_watch_charger_off">戴在手上，使用电池</string>
     <string name="settings_device_busy">正在下载或安装固件，请先暂停或等它完成。</string>
     <string name="settings_refresh">刷新率</string>
+    <string name="settings_refresh_capped">%1$d Hz 超出了当前屏幕允许的上限（%2$d Hz）。Android 自身的刷新率限制把屏幕固定在那里；若要达到满速，请在 Android 的显示设置中放开限制。</string>
     <string name="settings_refresh_auto">自动</string>
     <string name="settings_refresh_auto_detail">自动：按此屏幕的刷新率绘制</string>
+    <string name="settings_refresh_120">120 Hz</string>
+    <string name="settings_refresh_120_detail">120 Hz：这块屏幕最顺滑的动态效果，代价是发热与耗电</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_60_detail">60 Hz：画面更平稳，也更省电</string>
     <string name="settings_refresh_30">30 Hz（低配设备）</string>

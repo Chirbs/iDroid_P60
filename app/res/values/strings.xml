@@ -175,8 +175,11 @@
     <string name="settings_watch_charger_off">On the wrist, running on its battery</string>
     <string name="settings_device_busy">A firmware is being downloaded or installed. Pause it or let it finish first.</string>
     <string name="settings_refresh">Refresh rate</string>
+    <string name="settings_refresh_capped">%1$d Hz is more than this screen is allowed to reach now (%2$d Hz). Android's own refresh-rate limit keeps the panel there; raise it in Android\'s display settings for the full rate.</string>
     <string name="settings_refresh_auto">Auto</string>
     <string name="settings_refresh_auto_detail">Auto: draws as fast as this screen refreshes</string>
+    <string name="settings_refresh_120">120 Hz</string>
+    <string name="settings_refresh_120_detail">120 Hz: the smoothest motion this screen has, at a cost in heat and battery</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_60_detail">60 Hz: steadier motion and less battery use</string>
     <string name="settings_refresh_30">30 Hz (low-end devices)</string>
