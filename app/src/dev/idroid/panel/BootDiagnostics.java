@@ -18,7 +18,7 @@ final class BootDiagnostics {
      * own, so that the dialog's thread never waits on a log of megabytes. "read" is the time it
      * was read for, 0 before the first read; a log written since then is read again.
      */
-    private volatile String refusals = "";
+    private volatile String refusalsText = "";
     private volatile long readAt;
 
     void pause() {
@@ -38,7 +38,7 @@ final class BootDiagnostics {
         Runnable tick = new Runnable() {
             public void run() {
                 if (!dialog.isShowing() || a.isDestroyed() || a.isFinishing()) return;
-                dialog.setMessage(summary(a, BootDiagnostics.this.refusals));
+                dialog.setMessage(summary(a, refusalsText));
                 refreshRefusals(a);
                 view.postDelayed(this, 1000);
             }
@@ -52,7 +52,7 @@ final class BootDiagnostics {
         });
         anchor = view;
         refresh = tick;
-        refusals = a.getString(R.string.diag_nolog);  // until the log's first read
+        refusalsText = a.getString(R.string.diag_nolog);  // until the log's first read
         tick.run();
     }
 
@@ -60,7 +60,7 @@ final class BootDiagnostics {
         return stamp < 0 ? "—" : String.format("%.1f s", Math.max(0, stamp - base) / 1000.0);
     }
 
-    private static String summary(Activity a, String refusalsText) {
+    private static String summary(Activity a, String refused) {
         ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
         a.getSystemService(ActivityManager.class).getMemoryInfo(m);
         String heat = "—";
@@ -83,7 +83,7 @@ final class BootDiagnostics {
                     b.sampled < 0 ? "—" : seconds(now, b.sampled),
                     b.launched < 0 ? "—" : b.gpu ? "GPU" : "CPU");
         }
-        return boot + "\n\n" + host + "\n\n" + refusalsText;
+        return boot + "\n\n" + host + "\n\n" + refused;
     }
 
     /** Reads the log's refusals again where it has been written since the last read. */
@@ -94,7 +94,7 @@ final class BootDiagnostics {
         final android.content.Context app = a.getApplicationContext();
         new Thread(() -> {
             String text = refusals(app, log);
-            refusals = text;
+            refusalsText = text;
             readAt = asked;
         }, "gpu refusals").start();
     }
