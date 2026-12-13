@@ -130,6 +130,7 @@ packed store or an acceptance that the recorded file is this tree's, not Metal's
 
 | Step | Patch | State |
 | --- | --- | --- |
+| 0 — hold the format at all | `0044` | **written**: `YCbCrCodes::of` answered `None` for a packed format read as codes, so 546's representation was `NotImplemented` before any of the steps below ran — the refusal the camera actually hits. The code twins now read as codes. |
 | 2 — render a pipeline into it | `0043` | **in, CI-validated** (`series`: applies, reads as saved; `commits`: compiles): `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The store and load helpers of patch 0036 already render through an `R32G32B32A32_SFLOAT` image of floats, which is the format a packed attachment is filled with too, so step 3 extends those helpers rather than inventing a pipeline. |
 | 1 — hold the codes as planes | `0044` | next: `plane_formats` gains the packed formats over `R32Uint` planes, `PLANE_CLASS`/`handle_kind`/`shape_bits` a word-per-texel shape, the decode arms in `lower/texture/planes.rs`, and the runtime's `new_ycbcr_texture` |
 | 3 — render into the planes | — | after 1: `renders_planes`, `pass.rs`'s hard-coded `pf == RGB84202P`, and the three packed helper shaders |
@@ -137,8 +138,13 @@ packed store or an acceptance that the recorded file is this tree's, not Metal's
 | 5 — tests | — | the translator's unit tests come with 1 and 2; the device test with 3 |
 
 Until 1 is in, a texture of the format is still refused (`Gap::TextureFormat`, cause `NotPlanes`),
-so the camera's pass would stop at the surface rather than at the pipeline. Step 2 is written
-first because it is the refusal the log shows.
+so the camera's pass would stop at the surface rather than at the pipeline.
+
+**What the log's refusal was.** The `NotImplemented(Format)` at attachment 546 is decided in
+`ycbcr_repr`'s `YCbCrCodes::of` lookup, not in `ycbcr_renders`: a packed format read as codes got
+`None`, `repr` fell to `NotImplemented`, and the representation had no attachment candidate. So
+`0044` (the lookup) is the fix for the refusal, and `0043` (the render rule) is the fix for the
+pass that comes after it.
 
 The `GPU patches` workflow (`.github/workflows/gpu-patches.yml`) is the gate each step has to
 pass: it clones the pinned commits, applies the whole series, checks that the patches read back
