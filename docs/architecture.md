@@ -164,7 +164,12 @@ presenting each swap's surface via `AHardwareBuffer` straight to the app's layer
 copy, at the screen's refresh rate. When the APK is built after `scripts/gpu-sources.sh` and
 `scripts/build-gpu.sh`, the app carries `libgpuhost.so`, `libreims_vgpu.so`,
 `libreims_vgpu_compile.so`, and `reims-graphics.bundle` and starts `gpu-host` automatically
-(`Gpu.java`); otherwise it falls back to CPU rendering.
+(`Gpu.java`); otherwise it falls back to CPU rendering. Everything it unpacks into the root —
+the Metal bundle and the guest's own files — goes through `BundleAssets.install`, which puts
+files in place whole (a process that has one mapped keeps its own) and makes them
+world-readable, the driver itself executable: Android's umask makes them 0700/0600, and
+`ikernel`'s guest access check refuses those with `EACCES`, which is what a CPU-rendering
+device with a GPU bundle carried sometimes looked like.
 
 See [gpu/README.md](../gpu/README.md) for the GPU architecture, build/test instructions, and
 benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep dives.
