@@ -53,6 +53,7 @@ final class AudioLink {
 
     private void run() {
         byte[] header = new byte[16];
+        long playedMs = 0;  // how long this connection lasted, for the line a break writes
         while (running) {
             AudioTrack track = null;
             try (Socket s = new Socket()) {
@@ -62,6 +63,8 @@ final class AudioLink {
                     if (!running) break;
                     socket = s;
                 }
+                final long openedAt = android.os.SystemClock.elapsedRealtime();
+                playedMs = 0;
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 in.readFully(header);
                 ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
@@ -129,6 +132,7 @@ final class AudioLink {
                     if (w < 0) throw new IOException("AudioTrack: " + w);
                     written += w / frame;
                     long at = android.os.SystemClock.elapsedRealtime();
+                    playedMs = at - openedAt;  // the connection's uptime, for a break's line
                     if ((dry > 0 || skips > 0) && at - since >= 5000) {
                         Log.i(TAG, "in " + (at - since) / 1000 + " s: " + framesIn + " frames in, "
                                 + dry + " dry, " + skips + " skipped behind");
@@ -137,8 +141,10 @@ final class AudioLink {
                     }
                 }
             } catch (IOException | RuntimeException e) {
-                // Not running yet, gone, or no way to play this: try again.
-                Log.w(TAG, "the audio link: " + e);
+                // Not running yet, gone, or no way to play this: try again. The difference
+                // matters: a link that ends after a second of sound and one that never opened
+                // both read as "no sound", and the phone's log only says the client left.
+                Log.w(TAG, "the audio link: " + e + (playedMs > 0 ? " (after " + playedMs + " ms)" : ""));
             } finally {
                 synchronized (this) {
                     socket = null;
