@@ -3,16 +3,23 @@
 #
 #   Actions -> Fork key -> Run workflow
 #
-# The run's page (its summary) has the four values, and the keystore is an artifact of the run:
+# The run's artifact is the keystore, and its log has its passwords: a keystore cannot be read
+# without them, so the two are kept together. The log is not masked (a password marked with
+# `::add-mask::` reads *** on the page it was written to, which is no value to anyone), and the
+# summary does not print the key: this repository is public, and only a scheduled run's log is
+# private to the repository.
 #
-#   FORK_KEYSTORE       the base64 of the keystore (one long line)
-#   FORK_KEYSTORE_PASS  the store password
-#   FORK_KEY_PASS       the key's password (the same)
-#   FORK_KEY_ALIAS      the key's name in the keystore
+#   1. Run this workflow once: its "Make the key" step has the passwords.
+#   2. Set the four secrets from that run's log (Settings -> Secrets and variables -> Actions;
+#      the two passwords are one value):
 #
-# They go in Settings -> Secrets and variables -> Actions -> New repository secret. Once they are
-# there, every APK built the same way goes over the one before it. Keep the keystore: without it
-# (and its passwords) a build installs over nothing, not even itself.
+#   FORK_KEYSTORE       base64 -w 0 fork.keystore
+#   FORK_KEYSTORE_PASS  its store password
+#   FORK_KEY_PASS       the same
+#   FORK_KEY_ALIAS      fork
+#
+# A key already in a phone is not to be replaced: a copy's updates install only over a build
+# signed with the same key. So the keystore and the passwords are kept together.
 name: Fork key
 
 on:
@@ -38,29 +45,28 @@ jobs:
         run: |
           set -eu
           PASS="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
-          echo "::add-mask::$PASS"
           keytool -genkeypair -keystore fork.keystore -storepass "$PASS" -keypass "$PASS" \
             -alias fork -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid fork" -noprompt
-          B64="$(base64 -w 0 < fork.keystore)"
           {
             echo "## The copy's signing key"
             echo
-            echo "Make four repository secrets (Settings -> Secrets and variables -> Actions),"
-            echo "each the value after its name:"
+            echo "Its alias is \`fork\`, and the keystore is this run's artifact (\`fork.keystore\`)."
+            echo "Keep it: a build signed with another key installs over nothing, and a key cannot"
+            echo "be made again."
             echo
-            echo '```'
-            echo "FORK_KEYSTORE=$B64"
-            echo "FORK_KEYSTORE_PASS=$PASS"
-            echo "FORK_KEY_PASS=$PASS"
-            echo "FORK_KEY_ALIAS=fork"
-            echo '```'
+            echo "Its passwords are in this run's log, the \"Make the key\" step, below its"
+            echo "summary: \`FORK_KEYSTORE_PASS=\` and \`FORK_KEY_PASS=\`. A keystore cannot be read"
+            echo "without them (`keytool -list` asks), so they are kept with it: a copy's updates"
+            echo "install only over a build signed with the same key."
             echo
-            echo "The keystore itself is this run's artifact (\`fork.keystore\`). Keep it: a build"
-            echo "signed with another key installs over nothing, and a key cannot be made again."
-            echo
-            echo "This page is public to anyone who can see this repository's actions; the key is"
-            echo "a signing key of a copy of an open-source app, not a secret of anyone's account."
+            echo "The key's bytes, for the secret: \`base64 -w 0 fork.keystore\`, or the artifact."
           } >> "$GITHUB_STEP_SUMMARY"
+          echo
+          # The log, not the summary: unmarked, so the value is one to read (a masked password
+          # reads *** on the page it is written to).
+          echo "FORK_KEYSTORE_PASS=$PASS"
+          echo "FORK_KEY_PASS=$PASS"
+          echo "FORK_KEY_ALIAS=fork"
 
       - uses: actions/upload-artifact@v7
         with:
