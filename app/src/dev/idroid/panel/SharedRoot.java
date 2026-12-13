@@ -14,9 +14,9 @@ import java.nio.file.Files;
  * Where this app's iOS is, when it is not where its own package put it.
  *
  * <p>The ordinary case is a copy of the app built beside the official one (scripts/build-apk.sh,
- * IDROID_FORK): its package name is its own, its key is its own, and so is its iOS, unpacked into
- * its own directory by scripts/fork-root.sh. It shares nothing with any other app, and this file
- * then has nothing to say: no pointer, and {@link #root} is null.
+ * IDROID_FORK): its package name, its key, its user id, its directory and its iOS are its own, so
+ * it shares nothing with any other app, and this file has nothing to say for it: no pointer, and
+ * {@link #root} is null.
  *
  * <p>The pointer is for the case where a build is signed with the key the app on the phone
  * already has (a release of one's own), and both manifests carry the same `android:sharedUserId`:

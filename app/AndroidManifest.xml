@@ -4,11 +4,10 @@
     android:sharedUserId="dev.idroid.panel">
     <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
     <!-- sharedUserId: the app's user, fixed at install time. A copy built as another package
-         (scripts/build-apk.sh, IDROID_FORK) can carry it too, and then the system installs the
-         two as one user: each sees the other's directory as its own files, and the copy boots
-         the iOS this one has installed instead of a second (SharedRoot.java). One user is one
-         key, so that is only a copy signed with this app's own key; a build of changed code has
-         its own user id, and scripts/fork-root.sh moves the iOS into it instead (docs/building.md). -->
+         (scripts/build-apk.sh, IDROID_FORK) carries none: its own user id, directory and iOS are
+         what make it unable to touch this one (docs/building.md). The id is here for a build
+         signed with this app's key that is to run this app's iOS instead of its own
+         (app/.../SharedRoot.java): one user id is one key. -->
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-permission android:name="android.permission.CAMERA" />

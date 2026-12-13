@@ -55,7 +55,7 @@ if [ -n "$IDROID_FORK" ]; then
       -e "s/dev\.idroid\.panel\.guide/$PKG.guide/" \
       -e "s/dev\.idroid\.panel\.download/$PKG.download/g" \
       -e "s/^ *android:sharedUserId=\"[^\"]*\">/    >/" \
-      -e "/<!-- sharedUserId: the app's user/,/fork-root.sh moves the iOS into it instead/d" \
+      -e "/<!-- sharedUserId: the app's user/,/one user id is one key/d" \
       -e "s/^ *android:targetPackage=\"dev\.idroid\.panel\"/    android:targetPackage=\"$PKG\"/" \
       app/AndroidManifest.xml > "$MANIFEST"
   grep -q "package=\"$PKG\"" "$MANIFEST" || { echo "build-apk.sh: the package name did not change"; exit 1; }

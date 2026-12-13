@@ -57,49 +57,38 @@ scripts/build-apk.sh
 > builds use your local keystore; if you distribute a modified build, change the app name,
 > package name, and icon as required by [TRADEMARKS.md](../TRADEMARKS.md).
 
-### A copy beside the release, on the same iOS
+### A copy of your own, beside the release
 
-A build of changed code is not signed with the project's key, so Android will not install it over
-a release: an update takes the same package name and the same key. Uninstalling the release to
-install the build takes the firmware with it (the iOS is the app's own data directory, about
-28 GB, prepared once). The way to run a build and keep that iOS is a second app beside the
-release, with the iOS moved into it:
+A build of changed code cannot install over a release unless it is signed with the release's key,
+and the release's iOS is the release's own data directory. A copy stands beside it instead, with
+nothing of it: its own package name, its own key, its own user id, its own directory, and its own
+iOS, downloaded and prepared as the app's guide does it.
 
 ```sh
-IDROID_FORK=1 IDROID_LABEL="iDroid Fork" scripts/build-apk.sh   # build/apk/idroid.apk
-scripts/fork-root.sh                                            # install it, move the iOS in
+scripts/fork-key.sh                              # once: makes the copy's signing key
+IDROID_FORK=1 IDROID_LABEL="iDroid Fork" scripts/build-apk.sh
+adb install build/apk/idroid.apk
 ```
 
-The build has a package name of its own (`IDROID_PACKAGE`, `dev.idroid.panel.fork` by default),
-the label above in the launcher, and an `android:sharedUserId` of its own. `scripts/fork-root.sh`
-then takes the iOS out of the release's data directory over `adb` (`run-as`, as
-`scripts/demo.sh` writes there), uninstalls the release, installs the copy, and unpacks the iOS
-into the copy's own directory, with the markers, the registry and the speaker's driver that
-`scripts/demo.sh` would have made. Nothing is downloaded: the firmware is the one the release
-already had. `scripts/fork-root.sh --stage DIR` takes it from an unpacked IPSW on the machine
-instead, for a phone whose release has no iOS of its own any more.
+Or from a run: Actions → APK → Run workflow, with `fork` ticked.
 
-What to know about it:
+**Why it does not touch the release.** A copy's manifest carries no `android:sharedUserId`, so the
+system gives it a user id, a data directory and a process list of its own: it cannot read, write or
+stop anything of another app, and the release's iOS is untouched and stays where it is. The guide
+in the copy has no "use another app's iOS" step at all: an app with a user id of its own is alone
+in it, so there is nothing to offer (`app/.../SharedRoot.java`).
 
-- **The move is one-way unless the release is installed again.** The release's package goes
-  (`adb uninstall`), and with it the copy of the iOS inside it; the copy has the only one after
-  that. Installing the release again gives a fresh app with no iOS: it can be pointed at the
-  copy's root the same way, in reverse, but the copy is the one that boots then.
-- It needs room for two copies of the iOS for the while the move takes (about 28 GB free in
-  `/data/local/tmp`, and whatever the filesystem needs on top).
-- A phone with two packages of **one** user id can skip the move. Both apps' manifests carry one
-  `android:sharedUserId` (`IDROID_SHARED_USER_ID=<the release's>`), and then the copy reads the
-  release's directory as its own and boots it in place (`app/.../SharedRoot.java`): the firmware
-  step offers it, and Settings' Setup guide is where it is offered again. That needs one key for
-  both packages, so it is for a build signed with the project's key (a release of your own), not
-  for a build of a pull request.
-- The copy's own files are its own (its `files/`, its `ikernel.args`, its logs, its device and
-  launcher settings, its cache), so the two can be installed at once; but the iOS is one, so run
-  one at a time. The links' ports start past the other's (`PanelLink.firstStep`) and the GPU's
-  socket is the package's, so a copy started beside the release does not take its links.
-- The iOS in the copy is the release's, daemons and Metal bundle included; a change to `guest/`
-  or to the GPU bundle needs those files put there again (the copy's own boot installs what its
-  package carries, into a root that is its own).
+**Updates.** Every build of the copy is signed with the key `scripts/fork-key.sh` made, so each
+one installs over the last one (`adb install -r`, or tapping the APK). The key and its passwords
+are the one thing to keep: `build/fork.key.txt` holds the passwords, and the script prints the
+four repository secrets — `FORK_KEYSTORE` (the keystore, base64), `FORK_KEYSTORE_PASS`,
+`FORK_KEY_PASS` and `FORK_KEY_ALIAS` — which is what makes a run's builds installable over each
+other. A run without them still builds, and names its artifact `…-noupdate`: that build installs
+over nothing, not even itself. The same four are `IDROID_KEYSTORE`, `IDROID_KEYSTORE_PASS`,
+`IDROID_KEY_PASS` and `IDROID_KEY_ALIAS` for a build made on this machine.
+
+**Space and time.** The copy downloads the firmware (~11 GB) and unpacks it (~28 GB) into its own
+directory, exactly once, in its own guide. The release's copy is not reused, and not needed.
 
 ## Deploying from a computer (`scripts/demo.sh`)
 
