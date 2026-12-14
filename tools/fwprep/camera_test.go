@@ -148,15 +148,29 @@ func TestCameraUltraWide(t *testing.T) {
 	if len(streams) != 3 || streams["Back Camera"] != 5 || streams["Back Ultra Wide Camera"] != 6 || streams["Front Camera"] != 7 {
 		t.Fatalf("streams = %v", streams)
 	}
-	// A profile without an ultra wide device keeps the other two.
+	// A profile without an ultra wide device gets one from the back camera's, as any back lens
+	// the profile has no device of does.
 	if out, err = configureCameraProfile(profile("Back Camera", "Front Camera"), three); err != nil {
+		t.Fatal(err)
+	}
+	var threeDevices struct{ AVCaptureDevices []map[string]any }
+	if _, err := plist.Unmarshal(out, &threeDevices); err != nil || len(threeDevices.AVCaptureDevices) != 3 {
+		t.Fatalf("without the device: %d devices, error %v", len(threeDevices.AVCaptureDevices), err)
+	}
+	for _, d := range threeDevices.AVCaptureDevices {
+		if d["uniqueName"] == ultraWideCamera && d["iDroidStream"] != uint64(6) {
+			t.Fatalf("the added ultra wide is not stream 6: %v", d["iDroidStream"])
+		}
+	}
+	// The inventory of a phone with one back lens keeps the profile's two.
+	if out, err = configureCameraProfile(profile("Back Camera", "Front Camera"), map[string]cameraLens{"Back Camera": lens, "Front Camera": lens}); err != nil {
 		t.Fatal(err)
 	}
 	var two struct{ AVCaptureDevices []map[string]any }
 	if _, err := plist.Unmarshal(out, &two); err != nil || len(two.AVCaptureDevices) != 2 {
-		t.Fatalf("without the device: %d devices, error %v", len(two.AVCaptureDevices), err)
+		t.Fatalf("one back lens: %d devices, error %v", len(two.AVCaptureDevices), err)
 	}
-	for name, want := range map[string]string{"Back SuperWide Camera": ultraWideCamera, "Back Dual Wide Camera": "", "Back Triple Camera": "", "Front Camera": "Front Camera"} {
+	for name, want := range map[string]string{"Back SuperWide Camera": ultraWideCamera, "Back Dual Wide Camera": "", "Back Triple Camera": "", "Front Camera": "Front Camera", "Back Telephoto Camera": telephotoCamera} {
 		if got := profileLensName(name); got != want {
 			t.Errorf("profileLensName(%q) = %q, want %q", name, got, want)
 		}
@@ -276,7 +290,7 @@ func TestCameraTelephotoAdded(t *testing.T) {
 	if _, err := plist.Unmarshal(out, &two); err != nil || len(two.AVCaptureDevices) != 2 {
 		t.Fatalf("without the telephoto lens: %d devices, error %v", len(two.AVCaptureDevices), err)
 	}
-	// And a profile whose back device is itself the telephoto keeps one device, not two.
+	// And a profile that has the lens's own device keeps that one: no second telephoto is made.
 	var named []any
 	for _, name := range []string{"Back Camera", "Back Telephoto Camera", "Front Camera"} {
 		named = append(named, map[string]any{"uniqueName": name, "MultiStream": presets()})
