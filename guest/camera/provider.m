@@ -428,6 +428,27 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   return 0;
 }
 typedef void (^FrameHandler)(CVPixelBufferRef, CMTime);
+// How long a stop waits for the pump to leave its read: the frame that is in flight, and no
+// more. CMCapture gives the capture graph's stop a few seconds and then calls the graph hung
+// — "Timed out stopping in the camera capture graph (possible hang in Back Camera)" — and ends
+// the daemon on a breakpoint. A stop that waits here without a bound is that trap, so this
+// waits a bounded while: the pump's read is ended by the stop's shutdown of the socket, and
+// its own session check ends it as soon as it has a frame in hand.
+#define kPumpStopMs 1500
+static void pump_wait(struct StreamState *state, int ms) {  // holds state->lock
+  struct timespec deadline;
+  clock_gettime(CLOCK_REALTIME, &deadline);
+  deadline.tv_sec += ms / 1000;
+  deadline.tv_nsec += (long)(ms % 1000) * 1000000L;
+  if (deadline.tv_nsec >= 1000000000L) {
+    deadline.tv_sec++;
+    deadline.tv_nsec -= 1000000000L;
+  }
+  while (state->pumping &&
+         !(state->hasPumpThread && pthread_equal(pthread_self(), state->pumpThread))) {
+    if (pthread_cond_timedwait(&state->done, &state->lock, &deadline) == ETIMEDOUT) break;
+  }
+}
 static int stop_stream(CFTypeRef stream) {
   struct StreamState *state = CMBaseObjectGetDerivedStorage(stream);
   if (!state->lockInit) return 0;
@@ -458,13 +479,18 @@ static int stop_stream(CFTypeRef stream) {
     uint8_t thrown;
     while (recv(fd, &thrown, sizeof thrown, MSG_DONTWAIT) > 0) {
     }
+    // Then the read half as well, and this is not the drain's work but the pump's: the pump
+    // reads this same socket through the descriptor start_stream handed it, and a read half
+    // still open is a read that never comes back. The stop that waits for the pump is
+    // CMCapture's own, and a pump waiting for a frame nothing will send is the daemon's
+    // "Timed out stopping in the camera capture graph (possible hang in Back Camera)" — a
+    // breakpoint (SIGTRAP) the daemon ends on. Ending the read half here is what makes the
+    // stop a stop.
+    shutdown(fd, SHUT_RD);
     close(fd);
   }
   pthread_mutex_lock(&state->lock);
-  while (state->pumping &&
-         !(state->hasPumpThread && pthread_equal(pthread_self(), state->pumpThread))) {
-    pthread_cond_wait(&state->done, &state->lock);
-  }
+  pump_wait(state, kPumpStopMs);  // the frame in flight, and no longer than that
   pthread_mutex_unlock(&state->lock);
   return 0;
 }

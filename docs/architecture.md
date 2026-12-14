@@ -310,6 +310,16 @@ and malformed names. A standalone guest does not run the system daemons.
   48 kHz PCM to connected clients only while audio is playing. Everything above the driver
   (sessions, routing, volume, mixing) is unmodified iOS.
 
+  Two things about this link are worth knowing before reading a log that says "no sound".
+  The cycles and the `peak` in `ikernel: speaker: N cycles ... peak P` are independent: a
+  healthy link delivering zeros is iOS mixing silence, not the app dropping sound, and the
+  driver's own `the first mix: ... peak P, volume V` line says whether that silence was the
+  mix or this end. iOS's own volume reaches the driver through the volume control the driver
+  exposes on the `Speaker` device (the scalar and the decibel value are the same number — a
+  control that answers one of them with silence is a mixer that mixes at zero), and through
+  `system_volume()`/MediaExperience otherwise; `ikernel: speaker: iOS's volume is now V` in
+  `ikernel.log` is where that number can be read.
+
 ## Repository layout
 
 | Path | What |

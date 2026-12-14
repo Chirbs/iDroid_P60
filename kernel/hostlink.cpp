@@ -889,6 +889,12 @@ void* volume_main(void* arg) {
         if (magic == kVolumeMagic) {
           memcpy(last, record, sizeof last);
           have_last = true;
+          // Said as it changes: iOS's own volume is the number that decides whether a mix of
+          // sound reaches this link as sound or as zeros, and it is not in the app's log
+          // otherwise. Two decimals: the slider's own steps, not a float's noise.
+          float v;
+          memcpy(&v, record + 4, sizeof v);
+          logf("ikernel: speaker: iOS's volume is now %.2f", v);
         }
         // Never wait on the app: a record it cannot take now is the app's to miss, not the
         // driver's to stall on.

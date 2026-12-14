@@ -200,6 +200,15 @@ static float db_to_scalar(float db) {
   return (db - kMinVolumeDB) / (kMaxVolumeDB - kMinVolumeDB);
 }
 
+// The scalar the control answers with: iOS's volume, and full until iOS has said one (gVolume
+// is -1 until then). Both properties of the control go through this, so that they agree: a
+// scalar of 1 turned into decibels as though it were 0 is the control reading "1.0, and minus
+// 96 dB" — silence, to whichever of the two a layer above happens to read, and the mix it
+// hands this device is then zeros while the link carries cycles and no sound.
+static float control_scalar(void) {  // holds gLock
+  return gVolume >= 0 ? gVolume : 1.0f;
+}
+
 static void notify_volume_changed(void) {
   if (!gHost) return;
   static const AudioObjectPropertyAddress addrs[2] = {
@@ -574,13 +583,13 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
         case kAudioLevelControlPropertyScalarValue: {
           pthread_mutex_lock(&gLock);
-          Float32 v = gVolume >= 0 ? gVolume : 1.0f;  // before the first reading: not the 0 a
-          pthread_mutex_unlock(&gLock);               // volume nothing has set yet would look like
+          Float32 v = control_scalar();
+          pthread_mutex_unlock(&gLock);
           PUT(Float32, v);
         }
         case kAudioLevelControlPropertyDecibelValue: {
           pthread_mutex_lock(&gLock);
-          Float32 db = scalar_to_db(gVolume);
+          Float32 db = scalar_to_db(control_scalar());  // the same value the scalar says
           pthread_mutex_unlock(&gLock);
           PUT(Float32, db);
         }
@@ -935,6 +944,26 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   if (stream != kObjStream) return kAudioHardwareNoError;
   if (gSpeaker < 0) return kAudioHardwareNoError;
   if (atomic_load(&gMuted) || !mainBuffer || frames == 0) return kAudioHardwareNoError;
+#if !IDROID_AUDIO_MAC
+  // The first cycle, and what it carried: "no sound" with a healthy link is either a mix of
+  // zeros (the app's session, iOS's volume) or a speaker this device does not reach, and this
+  // line is the one that says which. Once, not every cycle.
+  static atomic_bool said_first_cycle = false;
+  if (!atomic_exchange(&said_first_cycle, true)) {
+    const int16_t* s = mainBuffer;
+    size_t n = (size_t)frames * gSpeakerChannels;
+    int peak = 0;
+    for (size_t i = 0; i < n; ++i) {
+      int a = s[i] < 0 ? -s[i] : s[i];
+      if (a > peak) peak = a;
+    }
+    pthread_mutex_lock(&gLock);
+    float volume = gVolume;
+    pthread_mutex_unlock(&gLock);
+    os_log(gLog, "the first mix: %u frames, %u channels, peak %d of 32767, volume %.2f%s", frames,
+           gSpeakerChannels, peak, volume, atomic_load(&gMuted) ? ", muted" : "");
+  }
+#endif
 #if IDROID_AUDIO_MAC
   const Float32* src = (const Float32*)mainBuffer;
   int16_t pcm[kMaxBufferFrames * kChannels];
