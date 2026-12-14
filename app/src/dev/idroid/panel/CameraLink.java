@@ -229,12 +229,13 @@ final class CameraLink implements Closeable {
     /**
      * SO_RCVTIMEO on a descriptor, a read that waits no longer than that: the socket's own
      * setSoTimeout is not this app's to call, and the option's value is this platform's
-     * `timeval` (two fields), which the platform's own call writes.
+     * `timeval`, which the platform's own call writes from a count of milliseconds (its
+     * constructor is not the app's to use).
      */
     private static void setReceiveTimeout(java.io.FileDescriptor fd, int ms) {
         android.system.Os.setsockoptTimeval(fd, android.system.OsConstants.SOL_SOCKET,
                 android.system.OsConstants.SO_RCVTIMEO,
-                new android.system.StructTimeval(ms / 1000, (ms % 1000) * 1000));  // (us is an int)
+                android.system.StructTimeval.fromMillis(ms));
     }
 
     void permissionResult(boolean allowed) {
