@@ -234,7 +234,7 @@ final class CameraLink implements Closeable {
     private static void setReceiveTimeout(java.io.FileDescriptor fd, int ms) {
         android.system.Os.setsockoptTimeval(fd, android.system.OsConstants.SOL_SOCKET,
                 android.system.OsConstants.SO_RCVTIMEO,
-                new android.system.StructTimeval(ms / 1000L, (ms % 1000) * 1000L));
+                new android.system.StructTimeval(ms / 1000, (ms % 1000) * 1000));  // (us is an int)
     }
 
     void permissionResult(boolean allowed) {
