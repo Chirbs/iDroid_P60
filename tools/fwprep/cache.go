@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -105,10 +106,31 @@ var codePatches = []codePatch{
 		words: []uint32{0x949AE3BA}}, // bl internalSWContextWithOptions:
 	{addr: 0x1A59AD100, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
 		words: []uint32{0xD503201F}}, // tbz -> nop
+	// QuartzCore: what the window server tells the apps of its display. Bit 3 of its flags is
+	// "extended colours", and CADisplay makes the gamut of it that UIKit's traits give: P3, or
+	// sRGB. With the 8-bit framebuffer asked for (CAEnableDeepFramebuffer, data.go) the bit is
+	// off, as it also chooses the framebuffer's format. But the display has the gamut
+	// (HasExtendedColorDisplay; an iPad's too, whose cache has this QuartzCore at the same
+	// addresses), and the firmware's pictures are thinned for it: 4,352 in 138 of iOS 27.2.1's
+	// catalogues are there for P3 alone, and an app that asks for sRGB gets nil. Journal ends on
+	// that as it opens. So the copy that is sent has the bit, and the server's own stays:
+	// ldr x9, [x8, #688] (this word and the next in one); orr x9, x9, #8;
+	// str x9, [x20, #8856]; nop.
+	{addr: 0x1843DA054, sum: "8714623e3f17da9f3d6fa1091a8f07e2f3e8afef6ea551aee478ea6ac0fe2ecb",
+		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
 	// PosterBoard _imageForView: builds CARenderer options with a Metal command
 	// queue. Without a device that queue is nil and NSDictionary raises (#1343).
 	{addr: posterPC, cpuSubcache: ".36", sum: "b0231dcf2ed0a506533eed70b809c2644cbfa6f3719e1a3270c6dd7bf5f69915",
 		words: posterSnapshot()},
+	// _FBSSnapshot: request standard gamut (mov w2, #0 for
+	// kCASnapshotFormatWideGamut). The software window server fails to
+	// render the wide surface, leaving a transparent but cacheable image.
+	{addr: 0x1A88B49DC, cpuSubcache: ".11", sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+		words: []uint32{0x52800002}},
+	// +[PUIImageOnDiskFormat defaultFormat]: use the framework's png
+	// format. The software compositor cannot display ASTC snapshots.
+	{addr: 0x1B409055C, cpuSubcache: ".13", sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
+		words: []uint32{branch(0x1B409055C, 0x1B40E8F5C)}},
 	// PRSCodableImage: use UTTypePNG instead of UTTypeHEIC for a new bitmap.
 	// HEVC encoding fails with -12782, leaving Settings with no image to decode.
 	// adrp/add x8, UTTypePNG (0x1E0BDCCE0), before the existing load.
@@ -293,6 +315,13 @@ func rewriteTpidrro(b []byte, m mapping) int {
 // 166,000 of them.
 // A host without LSE2 (Options.NoLse2) gets one check in each copy of objc_msgSend: see
 // emptySlotCheck.
+// PACGA is what the libraries check their own data with (libobjc's method caches,
+// CoreFoundation's objects): one function stores the code, another makes it again from the same
+// values and traps where it differs. How a processor computes it is its own affair, and the core
+// types of some chips do not agree on it (pacga_linux_arm64.go): a thread that went on on another
+// core found its data damaged. For such a host alone (Options.SoftPacga) it becomes a UDF, which
+// no core runs and whose number names its registers: ikernel computes the code, with a key of its
+// own, as it does where the processor has no PACGA (kernel/isa_compat.cpp).
 // Only instruction sections are looked at: the cache's executable mappings also hold
 // strings and constants, which a pattern of 19 fixed bits would match now and then.
 const (
@@ -332,6 +361,9 @@ const (
 	branchCondMask = 0xFF00001F
 	branchNE       = 0x54000001 // B.NE label
 	cbzX9          = 0xB4000009 // CBZ X9, label
+	pacgaMask      = 0xFFE0FC00
+	pacga          = 0x9AC03000 // PACGA Xd, Xn, Xm|SP
+	udfPacga       = 0x00008000 // UDF #(1<<15 | m<<10 | n<<5 | d): PACGA for ikernel to do
 )
 
 // emptySlotCheck is what the word at off becomes on a host without LSE2, or 0 where it stays.
@@ -378,6 +410,14 @@ func plainLdapr(w uint32) uint32 {
 		return 0
 	}
 	return ldar | w&0xC00003FF
+}
+
+// softPacga is the UDF that stands for w, or 0 where w is no PACGA.
+func softPacga(w uint32) uint32 {
+	if w&pacgaMask != pacga {
+		return 0
+	}
+	return udfPacga | (w>>16&0x1F)<<10 | w&0x3FF
 }
 
 // plainPauth is w's plain form, or 0 where w is none of the rewritten ones.
@@ -437,61 +477,71 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 	n, images := 0, 0
 	end := m.foff + m.size
 	for h := m.foff; h+32 <= end; h += 0x1000 {
-		if le.Uint32(b[h:]) != machMagic64 || le.Uint32(b[h+4:]) != cpuTypeArm64 {
-			continue
-		}
-		images++
-		ncmds, cmdsEnd := le.Uint32(b[h+16:]), h+32+uint64(le.Uint32(b[h+20:]))
-		if cmdsEnd > end {
-			continue
-		}
-		// The load commands: (offset, cmd, size) of each that fits.
-		var cmds [][3]uint64
-		for i, lc := uint32(0), h+32; i < ncmds && lc+8 <= cmdsEnd; i++ {
-			cmd, size := le.Uint32(b[lc:]), uint64(le.Uint32(b[lc+4:]))
-			if size < 8 || lc+size > cmdsEnd {
-				break
-			}
-			cmds = append(cmds, [3]uint64{lc, uint64(cmd), size})
-			lc += size
-		}
-		if codeKeep[installName(b, cmds)] {
-			continue
-		}
-		for _, c := range cmds {
-			lc, size := c[0], c[2]
-			if c[1] != lcSegment64 || size < 72 {
-				continue
-			}
-			nsects := uint64(le.Uint32(b[lc+64:]))
-			for s := lc + 72; s+80 <= lc+size && nsects > 0; s, nsects = s+80, nsects-1 {
-				addr, ssize, flags := le.Uint64(b[s+32:]), le.Uint64(b[s+40:]), le.Uint32(b[s+64:])
-				if flags&(sectInstrPure|sectInstrSome) == 0 || addr < m.addr || addr+ssize > m.addr+m.size {
-					continue
-				}
-				from := m.foff + addr - m.addr
-				for off := from; off+4 <= from+ssize; off += 4 {
-					w := le.Uint32(b[off:])
-					p := plainPauth(w)
-					if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
-						p = insnNop
-					}
-					if p == 0 && o.Ldar {
-						p = plainLdapr(w)
-					}
-					if p == 0 && o.NoLse2 {
-						p = emptySlotCheck(b, off, from, from+ssize)
-					}
-					if p != 0 {
-						le.PutUint32(b[off:], p)
-						n++
-					}
-				}
-			}
+		if le.Uint32(b[h:]) == machMagic64 && le.Uint32(b[h+4:]) == cpuTypeArm64 {
+			images++
+			n += rewriteImage(b, m, h, o)
 		}
 	}
 	if images == 0 && o.NoPauth {
 		n += rewriteStubs(b, m)
+	}
+	return n
+}
+
+// rewriteImage rewrites the instruction sections, as far as they lie in m, of the image whose
+// Mach-O header is at h in the file.
+func rewriteImage(b []byte, m mapping, h uint64, o Options) int {
+	n, end := 0, m.foff+m.size
+	ncmds, cmdsEnd := le.Uint32(b[h+16:]), h+32+uint64(le.Uint32(b[h+20:]))
+	if cmdsEnd > end {
+		return 0
+	}
+	// The load commands: (offset, cmd, size) of each that fits.
+	var cmds [][3]uint64
+	for i, lc := uint32(0), h+32; i < ncmds && lc+8 <= cmdsEnd; i++ {
+		cmd, size := le.Uint32(b[lc:]), uint64(le.Uint32(b[lc+4:]))
+		if size < 8 || lc+size > cmdsEnd {
+			break
+		}
+		cmds = append(cmds, [3]uint64{lc, uint64(cmd), size})
+		lc += size
+	}
+	if codeKeep[installName(b, cmds)] {
+		return 0
+	}
+	for _, c := range cmds {
+		lc, size := c[0], c[2]
+		if c[1] != lcSegment64 || size < 72 {
+			continue
+		}
+		nsects := uint64(le.Uint32(b[lc+64:]))
+		for s := lc + 72; s+80 <= lc+size && nsects > 0; s, nsects = s+80, nsects-1 {
+			addr, ssize, flags := le.Uint64(b[s+32:]), le.Uint64(b[s+40:]), le.Uint32(b[s+64:])
+			if flags&(sectInstrPure|sectInstrSome) == 0 || addr < m.addr || addr+ssize > m.addr+m.size {
+				continue
+			}
+			from := m.foff + addr - m.addr
+			for off := from; off+4 <= from+ssize; off += 4 {
+				w := le.Uint32(b[off:])
+				p := plainPauth(w)
+				if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
+					p = insnNop
+				}
+				if p == 0 && o.Ldar {
+					p = plainLdapr(w)
+				}
+				if p == 0 && o.NoLse2 {
+					p = emptySlotCheck(b, off, from, from+ssize)
+				}
+				if p == 0 && o.SoftPacga {
+					p = softPacga(w)
+				}
+				if p != 0 {
+					le.PutUint32(b[off:], p)
+					n++
+				}
+			}
+		}
 	}
 	return n
 }
@@ -701,7 +751,7 @@ func saveRestoreFiles(dir string) error {
 const phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c"
 const cpuFile = "idroid-cpu"
 
-// Also runs on an existing install from fwprep job. Only read the two
+// Also runs on an existing install from fwprep job. Only read the
 // subcaches the overlay uses, and never rebase or modify them.
 func saveCPUOverlay(dir string) error {
 	const main = "dyld_shared_cache_arm64e"
@@ -844,13 +894,17 @@ type Options struct {
 	Ldar    bool // LDAPR to LDAR: for a host without RCpc
 	NoPauth bool // XPACI to NOP, the stubs' BRAA to BR: for a host without PAuth
 	NoLse2  bool // objc_msgSend checks for an entry read in halves: for a host without LSE2
+	// PACGA to a UDF that ikernel answers: for a host whose cores do not agree on it
+	SoftPacga bool
 }
 
 // HostOptions are the options for the machine fwprep runs on (the phone, when the app
 // installs the firmware). Elsewhere (a Mac preparing a cache for a device) they are the
 // defaults, which suit a host with every feature.
 func HostOptions() Options {
-	return hostOptions(runtime.GOOS, runtime.GOARCH, hostHWCap)
+	o := hostOptions(runtime.GOOS, runtime.GOARCH, hostHWCap)
+	o.SoftPacga = coresDiffer(pacgaByCore())
+	return o
 }
 
 func hostOptions(goos, goarch string, hwcap func(uint64) bool) Options {
@@ -1047,22 +1101,36 @@ func patchCache(dir string) error {
 	return saveRestoreFiles(dir)
 }
 
-// A watch's root prepared by an older fwprep gets the code patches added since, before a
-// boot (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does,
-// once for each version of the list (a patch already made is left). The Data volume is not
-// touched.
-const watchCachePatchVersion = "2\n" // 1: the empty face gallery; 2: appsRestoreFile
+// A root prepared by an older fwprep gets the code patches added since, before a boot
+// (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
+// each version of the list (a patch already made is left). The Data volume is not touched.
+const (
+	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-1\n" // 1: the display's gamut (an iPad's too)
+)
 
-func refreshWatchCachePatches(root string) error {
-	if !isWatch(root) {
-		return nil
+func refreshCachePatches(root string) error {
+	if isMac(root) {
+		return nil // refreshMacCachePatches
 	}
-	dir := filepath.Join(root, "System/Library/Caches/com.apple.dyld")
-	if _, err := os.Stat(filepath.Join(dir, "dyld_shared_cache_arm64e")); err != nil {
+	version := phoneCachePatchVersion
+	if isWatch(root) {
+		version = watchCachePatchVersion
+	}
+	dir := ""
+	for _, rel := range []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+		"System/Library/Caches/com.apple.dyld"} {
+		d := filepath.Join(root, rel)
+		if _, err := os.Stat(filepath.Join(d, "dyld_shared_cache_arm64e")); err == nil {
+			dir = d
+			break
+		}
+	}
+	if dir == "" {
 		return nil // no cache yet: an install prepares it with this list
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
-	if b, err := os.ReadFile(stamp); err == nil && string(b) == watchCachePatchVersion {
+	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
 		return nil
 	}
 	if err := patchCache(dir); err != nil {
@@ -1071,7 +1139,119 @@ func refreshWatchCachePatches(root string) error {
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(stamp, []byte(watchCachePatchVersion))
+	return writeFileAtomic(stamp, []byte(version))
+}
+
+// The images that have PACGA (iOS 27.2.1's: 732 of them).
+var pacgaImages = []string{
+	"/usr/lib/libobjc.A.dylib",
+	"/usr/lib/system/libsystem_trace.dylib",
+	"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+	"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+	"/System/Library/Frameworks/Foundation.framework/Foundation",
+	"/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore",
+}
+
+// An iPhone's, iPad's or watch's cache whose PACGA were left, for want of the knowledge that this
+// host's cores do not agree on it, has them rewritten before a boot (`fwprep job`): by an older
+// fwprep, by one on a computer, or when Android let it run on some of the cores only. Preparing
+// the firmware anew would mean downloading it again. Only the images above are looked at, which
+// the main file's image table places. The stamp says it is done; where the cores agree, or cannot
+// be asked, there is none, and the next boot asks them again.
+const softPacgaVersion = "1\n"
+
+func refreshSoftPacga(root string, cores func() []coreCode) error {
+	if isMac(root) {
+		return nil
+	}
+	dir := ""
+	for _, rel := range []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+		"System/Library/Caches/com.apple.dyld"} {
+		d := filepath.Join(root, rel)
+		if _, err := os.Stat(filepath.Join(d, "dyld_shared_cache_arm64e")); err == nil {
+			dir = d
+			break
+		}
+	}
+	if dir == "" {
+		return nil // no cache yet: an install prepares it so
+	}
+	stamp := filepath.Join(root, "System/Library/Caches/idroid/soft-pacga.version")
+	if b, err := os.ReadFile(stamp); err == nil && string(b) == softPacgaVersion {
+		return nil
+	}
+	codes := cores()
+	if !coresDiffer(codes) {
+		return nil
+	}
+	fmt.Printf("this processor's cores do not agree on PACGA (%s): ikernel computes it for the shared cache\n",
+		describeCores(codes))
+	at, err := imageAddresses(filepath.Join(dir, "dyld_shared_cache_arm64e"), pacgaImages)
+	if err != nil {
+		return err
+	}
+	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
+	if err != nil {
+		return err
+	}
+	for _, p := range all {
+		if !cacheFileName.MatchString(filepath.Base(p)) {
+			continue
+		}
+		if err := mapFile(p, func(b []byte) error {
+			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
+				return nil
+			}
+			plain, err := plainMappings(b)
+			if err != nil {
+				return err
+			}
+			for _, m := range plain {
+				for _, a := range at {
+					if m.initp&4 != 0 && a >= m.addr && a+32 <= m.addr+m.size {
+						rewriteImage(b, m, m.foff+a-m.addr, Options{SoftPacga: true})
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(p), err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
+		return err
+	}
+	return writeFileAtomic(stamp, []byte(softPacgaVersion))
+}
+
+// imageAddresses looks the named images up in the image table of a cache's main file
+// (dyld_cache_header's imagesOffset and imagesCount, or the older fields where those are 0):
+// 32 bytes each, the header's address first and the path's file offset at 24.
+func imageAddresses(main string, names []string) ([]uint64, error) {
+	var at []uint64
+	err := mapFile(main, func(b []byte) error {
+		size := uint64(len(b))
+		off, count := uint64(le.Uint32(b[0x1C0:])), uint64(le.Uint32(b[0x1C4:]))
+		if count == 0 {
+			off, count = uint64(le.Uint32(b[0x18:])), uint64(le.Uint32(b[0x1C:]))
+		}
+		if off+count*32 > size {
+			return fmt.Errorf("image table outside the file")
+		}
+		for i := uint64(0); i < count; i++ {
+			e := b[off+i*32:]
+			path := uint64(le.Uint32(e[24:]))
+			if path >= size {
+				continue
+			}
+			name, _, _ := bytes.Cut(b[path:min(path+1024, size)], []byte{0})
+			if slices.Contains(names, string(name)) {
+				at = append(at, le.Uint64(e))
+			}
+		}
+		return nil
+	})
+	return at, err
 }
 
 const macCachePatchVersion = "mac-2\n" // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune
@@ -1149,6 +1329,7 @@ func cacheCmd(args []string) error {
 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
+	fl.BoolVar(&o.SoftPacga, "softpacga", o.SoftPacga, "have ikernel compute PACGA, for a device whose cores do not agree on it (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
 	fl.BoolVar(&o.NoLse2, "nolse2", o.NoLse2, "make objc_msgSend check for a method cache's entry read in halves, for a device without LSE2 (the default on such a device)")
 	fl.Parse(args)

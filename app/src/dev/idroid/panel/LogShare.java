@@ -67,7 +67,9 @@ final class LogShare {
         File zip = new File(dir, (txt ? SHARE_TXT : "idroid-logs-") + stamp + (txt ? "-txt" : "") + ".zip");
         File home = Kernel.home(c);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
-            text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c) + "\n" + listing(home));
+            text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c)
+                    + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
+                    + "\n\n" + listing(home));
             for (String name : LOGS) tail(out, named(name, txt), new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, named(name, txt), new File(home, name), LOG_TAIL);
             logcat(out, home, txt);

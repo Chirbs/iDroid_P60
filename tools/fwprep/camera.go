@@ -21,6 +21,9 @@ type cameraLens struct {
 
 const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
 
+// The iPad's (iPad14,1, board J310), which CMCapture itself reads there.
+const padCameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/J310/AVCaptureSession.plist"
+
 // The lens names the app's inventory uses, and what the guest provider makes of each: the stream
 // byte its open of the kernel's device sends the app (iDroidStream) and the Fig port type its
 // stream answers (iDroidPortType). Both back lenses are the back camera at a zoom ratio (the app's
@@ -32,6 +35,9 @@ const (
 	telephotoCamera = "Back Telephoto Camera"
 	frontCamera     = "Front Camera"
 )
+
+// An iPad's only front camera (Center Stage), which becomes the "Front Camera".
+const padFrontCamera = "Front Ultra Wide Camera"
 
 var cameraLensKinds = map[string]struct {
 	stream int
@@ -101,7 +107,11 @@ func cameraCmd(args []string) error {
 		}
 	}
 	root := args[0]
-	path := filepath.Join(root, cameraProfile)
+	// An iPad root has its own board's profile (and, after this, our D27 copy of it).
+	path := filepath.Join(root, padCameraProfile)
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		path = filepath.Join(root, cameraProfile)
+	}
 	original := path + ".idroid-original"
 	source, err := os.ReadFile(original)
 	if os.IsNotExist(err) {
@@ -134,6 +144,14 @@ func cameraCmd(args []string) error {
 	if err = writeCameraFile(path, profile); err != nil {
 		return err
 	}
+	if provided := filepath.Join(root, cameraProfile); provided != path {
+		if err = os.MkdirAll(filepath.Dir(provided), 0755); err != nil {
+			return err
+		}
+		if err = writeCameraFile(provided, profile); err != nil {
+			return err
+		}
+	}
 	if err = defaultCameraEncoding(root); err != nil {
 		return err
 	}
@@ -146,12 +164,17 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		return nil, err
 	}
 	devices, _ := profile["AVCaptureDevices"].([]any)
-	// The profile's back camera, which its other back lenses are built from.
+	// The profile's back camera, which its other back lenses are built from, and whether it has
+	// a front camera of its own (an iPad's is named otherwise).
 	var backDevice map[string]any
+	hasFront := false
 	for _, entry := range devices {
 		device, _ := entry.(map[string]any)
-		if unique, _ := device["uniqueName"].(string); unique == backCamera {
+		switch unique, _ := device["uniqueName"].(string); unique {
+		case backCamera:
 			backDevice = device
+		case frontCamera:
+			hasFront = true
 		}
 	}
 	if backDevice == nil && len(lenses) > 0 {
@@ -187,6 +210,14 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		device := entries[i]
 		unique, _ := device["uniqueName"].(string)
 		name := profileLensName(unique)
+		if unique == padFrontCamera && !hasFront {
+			// Presented as the phone's front camera: under its own name, with the phone's port
+			// type, iPadOS never opened it. Its distortion correction is the Apple ISP's.
+			name = frontCamera
+			device["uniqueName"] = name
+			delete(device, "geometricDistortionCorrection")
+			delete(device, "GeometricDistortionCorrectionExpandsImageDimensions")
+		}
 		lens, ok := lenses[name]
 		if !ok || seen[name] {
 			continue

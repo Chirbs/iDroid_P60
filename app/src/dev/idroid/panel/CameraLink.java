@@ -40,6 +40,7 @@ import org.json.JSONException;
 
 /** Foreground Android endpoint for the guest capture service's camera streams. */
 final class CameraLink implements Closeable {
+    static final String ENABLED = "iphone_camera_enabled";
     static final int REQUEST = 71;
     private final Activity activity;
     private final HandlerThread thread = new HandlerThread("camera-frames");
@@ -66,6 +67,8 @@ final class CameraLink implements Closeable {
          */
         final OutputStream out;
         final java.io.FileDescriptor in;  // read through a stream of its own (readCapture)
+        // Camera handler only. Each shutter byte needs its own frame on a preview-only stream.
+        int pendingPreviewShots;
         Client(LocalSocket socket, OutputStream out, java.io.FileDescriptor in, int lens) {
             this.socket = socket;
             this.out = out;
@@ -105,7 +108,6 @@ final class CameraLink implements Closeable {
      * its longest (the telephoto lens where Camera2 reaches it). 7 is the front camera.
      */
     static final int BACK = 5, ULTRA_WIDE_LENS = 6, FRONT = 7, TELE = 8;
-    private boolean previewShot;
     private int copyRotation;
     /** What this connection has sent: frames and bytes, and when it last said so. */
     private volatile long frames, bytes, framesSaid;
@@ -606,7 +608,6 @@ final class CameraLink implements Closeable {
             Size still = stillSize(activity, info, sizes);
             Size preview = previewSize(activity, sizes);
             if (preview == null) preview = still;
-            previewShot = false;
             reader = makeReader(client, preview, 0);
             if (!still.equals(preview))
                 stillReader = makeReader(client, still, 1);
@@ -686,8 +687,11 @@ final class CameraLink implements Closeable {
                             u.getBuffer(), u.getRowStride(), u.getPixelStride(),
                             v.getBuffer(), v.getRowStride(), v.getPixelStride());
                     if (tag == 0) {
-                        frame[0] = (byte) (previewShot ? 1 : 0);
-                        previewShot = false;
+                        frame[0] = 0;
+                        if (client.pendingPreviewShots > 0) {
+                            frame[0] = 1;
+                            client.pendingPreviewShots--;
+                        }
                     }
                 }
                 // The frame as it is now: the buffer is the next camera buffer's again as soon as
@@ -723,12 +727,12 @@ final class CameraLink implements Closeable {
     }
 
     private void captureStill(Client client) {
-        if (current != client || session == null) return;
+        if (current != client || activeClient != client || session == null) return;
         if (stillsSaid != 0 && android.os.SystemClock.elapsedRealtime() - stillsSaid > 2000 && !closed)
             Log.w("iDroidCamera", "the record button came with no preview frames for "
                     + ((android.os.SystemClock.elapsedRealtime() - stillsSaid) / 1000)
                     + " s: the camera stopped, not the still");
-        if (stillReader == null) { previewShot = true; return; }
+        if (stillReader == null) { client.pendingPreviewShots++; return; }
         try {
             CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface());
             session.capture(shot, new CameraCaptureSession.CaptureCallback() {

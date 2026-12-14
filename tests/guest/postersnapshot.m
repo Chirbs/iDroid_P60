@@ -8,6 +8,8 @@
 #include <stdio.h>
 
 @interface NSObject (PosterPreview)
++ (id)defaultFormat;
+- (NSString *)typeIdentifier;
 - (UIImage *)_imageForView:(UIView *)view;
 + (NSData *)dataRepresentationForImage:(CGImageRef)image error:(NSError **)error;
 @end
@@ -17,6 +19,14 @@ int main(void) {
     if (!dlopen("/System/Library/PrivateFrameworks/PosterBoard.framework/PosterBoard", RTLD_LAZY)) {
       fprintf(stderr, "%s\n", dlerror());
       return 1;
+    }
+    // Gallery snapshots must be readable by the software compositor, too.
+    if (!dlopen("/System/Library/PrivateFrameworks/PosterUIFoundation.framework/PosterUIFoundation", RTLD_LAZY))
+      return 6;
+    NSString *type = [[NSClassFromString(@"PUIImageOnDiskFormat") defaultFormat] typeIdentifier];
+    if (![type isEqualToString:@"public.png"]) {
+      NSLog(@"unexpected snapshot format: %@", type);
+      return 7;
     }
     UIView *view = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 48, 24)];
     view.layer.contentsScale = 2;
