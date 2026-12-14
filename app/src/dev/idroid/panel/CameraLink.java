@@ -296,13 +296,12 @@ final class CameraLink implements Closeable {
                 if (!Integer.valueOf(facing).equals(info.get(CameraCharacteristics.LENS_FACING))) continue;
                 Size[] sizes = yuvSizes(info);
                 if (sizes == null || stillSize(activity, info, sizes) == null) continue;
-                // The guest's back lenses are the logical back camera's physical cameras, each
-                // opened by its own id, and not a zoom on the logical one: a CONTROL_ZOOM_RATIO
-                // below 1 (or above the last lens) asks the phone's own HAL to switch lenses
-                // inside a capture request, and the HAL of this phone stops delivering frames
-                // when it is asked to. The zoom that was the ultra wide is now the physical
-                // camera whose focal length is shortest; the telephoto's, longest. The logical
-                // camera itself remains the back lens at 1x.
+                // The guest's ultra wide and telephoto are cameras of their own, opened by their
+                // own id, and not a zoom on a logical one: a CONTROL_ZOOM_RATIO below 1 (or above
+                // the longest lens) asks the phone's own HAL to switch lenses inside a capture
+                // request, and this phone's HAL stops delivering frames when it is asked to. The
+                // lens is the back camera whose focal length is the shortest (ultra wide) or the
+                // longest (telephoto). The back lens at 1x is the logical camera itself.
                 String lensId = id;
                 Float zoom = null;
                 if (client.lens == ULTRA_WIDE_LENS || client.lens == TELE) {
@@ -534,10 +533,15 @@ final class CameraLink implements Closeable {
     }
 
     /**
-     * The id of a back camera's physical lens, shorter or longer than the logical camera's own
-     * focal length (Camera2 lists the logical camera's, which is the wide lens's): the ultra wide
-     * is the shortest, the telephoto the longest. Null where Camera2 names none (API < 28, a
-     * camera that is not logical, every physical camera at the same focal length).
+     * The id of a back camera's lens, shorter or longer than the logical camera's own focal
+     * length (Camera2 lists the logical camera's, which is the wide lens's): the ultra wide is
+     * the shortest, the telephoto the longest. Null where Camera2 names none.
+     *
+     * <p>The candidates are the logical camera's physical cameras ({@code getPhysicalCameraIds})
+     * and, where that set is empty, every back-facing camera the manager lists: a phone's HAL is
+     * free to publish its wide, ultra wide and telephoto as cameras of their own with no logical
+     * camera over them, and that is what this phone's does. A candidate is the lens where its own
+     * focal length is the longer (or shorter) one, and where it is a camera this app can open.
      */
     private static String beyondPhysicalId(CameraManager manager, CameraCharacteristics logical, boolean longer) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null;
@@ -545,7 +549,19 @@ final class CameraLink implements Closeable {
         if (own == null || own.length == 0) return null;
         float best = own[0];
         String found = null;
-        for (String id : logical.getPhysicalCameraIds()) {
+        java.util.Set<String> candidates = new java.util.LinkedHashSet<>(logical.getPhysicalCameraIds());
+        if (candidates.isEmpty()) {
+            for (String id : manager.getCameraIdList()) {
+                try {
+                    if (Integer.valueOf(CameraCharacteristics.LENS_FACING_BACK)
+                            .equals(manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)))
+                        candidates.add(id);
+                } catch (CameraAccessException | IllegalArgumentException e) {
+                    // not readable: not this one
+                }
+            }
+        }
+        for (String id : candidates) {
             try {
                 CameraCharacteristics c = manager.getCameraCharacteristics(id);
                 float[] f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
