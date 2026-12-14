@@ -171,8 +171,15 @@ jobs:
       - name: go vet and test
         working-directory: tools/fwprep
         run: |
-          ./with-apfs.sh vet ./...
-          ./with-apfs.sh test ./...
+          # Every failure as an annotation: the log is not always to be had from the run's
+          # page, and a test's own line is what says which expectation moved.
+          say() { while IFS= read -r line; do echo "::error title=fwprep::$line"; done; }
+          if ! ./with-apfs.sh vet ./... > vet.log 2>&1; then head -25 vet.log | say; exit 1; fi
+          if ! ./with-apfs.sh test ./... > test.log 2>&1; then
+            grep -E '^(---|===) (FAIL|RUN)?|_test\.go:[0-9]+:|^(FAIL|ok)' test.log | head -40 | say
+            tail -5 test.log | say
+            exit 1
+          fi
           ./with-apfs.sh test -run '^TestReader' github.com/blacktop/go-apfs
 
   local:
