@@ -11,6 +11,9 @@
 # says whether the runner's kernel and processor let it get as far as loading a guest
 # program (the shared arena, the address space's reservation, seccomp).
 #
+# `scripts` runs the tests of the bots' scripts in .github/scripts (the PR review) with the
+# runner's Node.
+#
 # `guest` runs the guest tests (scripts/test-guest.sh) on the firmware, which the runner
 # makes itself as a phone does: the IPSW from Apple's servers (the app's FirmwareDownload.java
 # has the same address), then `fwprep install`, three minutes together. Nothing of the
@@ -82,12 +85,17 @@ jobs:
         run: scripts/build.sh
       - name: Host tests
         run: scripts/test-host.sh build
+      - name: SurfaceFlinger timestamp tests
+        run: python3 -m unittest discover -s gpu/perf
       - name: Java unit tests
         run: |
           mkdir -p build/host/java-classes
           javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
             app/src/dev/idroid/panel/PhoneDisplay.java tests/android/PhoneDisplayTest.java
           java -cp build/host/java-classes dev.idroid.panel.PhoneDisplayTest
+          javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
+            app/src/dev/idroid/panel/ScrollPacing.java tests/android/ScrollPacingTest.java
+          java -cp build/host/java-classes dev.idroid.panel.ScrollPacingTest
           javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
             app/src/dev/idroid/panel/TorchLinkState.java tests/host/TorchLinkTest.java
           java -cp build/host/java-classes dev.idroid.panel.TorchLinkTest
@@ -142,6 +150,14 @@ jobs:
             build/host/torchtest
             build/host/iokittest
           if-no-files-found: error
+
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: node --test
+        run: node --test .github/scripts/*.test.cjs
 
   fwprep:
     runs-on: ubuntu-24.04-arm
@@ -316,6 +332,11 @@ jobs:
         run: |
           scripts/run.sh /usr/local/bin/hello 2>&1 | tail -20 || true
           time scripts/test-guest.sh
+      - name: Wallpaper preview on the CPU
+        run: |
+          # This job pins the iPhone cache. A missing overlay must fail the test.
+          test -s "$IDROID_LOCAL_DIR/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-cpu"
+          scripts/test-guest.sh postersnapshot
       - name: ABI tests, ikernel against XNU's records
         run: scripts/test-abi.sh
       - name: Basic operations, base against head

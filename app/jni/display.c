@@ -322,22 +322,27 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   free(shown);
 }
 
-// After a flick, a burst of two frames followed by an empty refresh looks like a
-// stop. Give the compositor half a refresh to latch the previous buffer, without
-// enabling its FIFO: a faster guest (144 on a 120 Hz screen) would fill that queue.
+// Two frames in one refresh followed by an empty refresh look like a stop. During a
+// drag at matched high rates allow one refresh for a commit, and after a flick half
+// a refresh. Keep the compositor's default queue policy: a faster guest (144 on a
+// 120 Hz screen) would fill a FIFO.
 static pthread_mutex_t g_pace = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_committed = PTHREAD_COND_INITIALIZER;
-static int64_t g_fling_end, g_wait_ns;
+static int64_t g_pace_end, g_wait_ns;
 static uintptr_t g_ticket, g_pending;  // late commits must not unblock a newer transaction
 static void (*g_on_commit)(ASurfaceTransaction*, void*, ASurfaceTransaction_OnCommit);
 
-static void fling(int64_t wait_ns) {
+static void pace(int64_t wait_ns, int64_t duration_ns) {
   pthread_mutex_lock(&g_pace);
+  const int64_t now = mono_ns();
+  // Each MOVE extends the drag. Keep the previous frame's ticket and the listener's
+  // original deadline across those renewals. A stop or a new pace cancels the wait.
+  if (!wait_ns || wait_ns != g_wait_ns || now >= g_pace_end) {
+    g_pending = 0;
+    pthread_cond_signal(&g_committed);
+  }
   g_wait_ns = wait_ns;
-  // There is no end-of-scroll event on the link. Cover the fast part, not later animations.
-  g_fling_end = wait_ns ? mono_ns() + 1250000000LL : 0;
-  g_pending = 0;
-  pthread_cond_signal(&g_committed);
+  g_pace_end = wait_ns ? now + duration_ns : 0;
   pthread_mutex_unlock(&g_pace);
 }
 
@@ -354,14 +359,14 @@ static void on_commit(void* context, ASurfaceTransactionStats* stats) {
 // Listener only. Neither the UI nor the release callbacks need to wait for a commit.
 static int superseded(int fd) {
   pthread_mutex_lock(&g_pace);
-  if (!g_fling_end) {
+  if (!g_pace_end) {
     pthread_mutex_unlock(&g_pace);
     return 0;
   }
   const int64_t now = mono_ns();
-  if (g_pending && now < g_fling_end) {
+  if (g_pending && now < g_pace_end) {
     int64_t limit = now + g_wait_ns;
-    if (limit > g_fling_end) limit = g_fling_end;
+    if (limit > g_pace_end) limit = g_pace_end;
     struct timespec until = {limit / 1000000000, limit % 1000000000};
     while (g_pending) {
       if (pthread_cond_timedwait_monotonic_np(&g_committed, &g_pace, &until) != 0) {
@@ -370,8 +375,8 @@ static int superseded(int fd) {
       }
     }
   }
-  if (mono_ns() >= g_fling_end) g_fling_end = 0;
-  int pacing = g_fling_end != 0;
+  if (mono_ns() >= g_pace_end) g_pace_end = 0;
+  int pacing = g_pace_end != 0;
   pthread_mutex_unlock(&g_pace);
   // If the next packet is another frame, take the fresher one instead. Never discard
   // the last frame, and leave buffer handles and acquire fences to recvmsg below.
@@ -395,7 +400,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
   ASurfaceTransaction* t = ASurfaceTransaction_create();
   if (buffer) {
     pthread_mutex_lock(&g_pace);
-    uintptr_t ticket = g_fling_end && mono_ns() < g_fling_end ? ++g_ticket : 0;
+    uintptr_t ticket = g_pace_end && mono_ns() < g_pace_end ? ++g_ticket : 0;
     g_pending = ticket;
     pthread_mutex_unlock(&g_pace);
     if (ticket) g_on_commit(t, (void*)ticket, on_commit);
@@ -445,7 +450,7 @@ static void tell_frame_size(void) {
   JNIEnv* env = NULL;
   if (!g_vm || !g_display_link || !g_on_frame_size) return;
   if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
-    if ((*g_vm)->AttachCurrentThread(g_vm, (void**)&env, NULL) != JNI_OK) return;
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK) return;
     (*env)->CallStaticVoidMethod(env, g_display_link, g_on_frame_size);
     (*g_vm)->DetachCurrentThread(g_vm);
     return;
@@ -567,7 +572,7 @@ static void serve(int fd) {
   // Wake workers holding a duplicate of this socket before we close the connection.
   shutdown(fd, SHUT_RDWR);
   pthread_mutex_unlock(&g_client_lock);
-  fling(0);
+  pace(0, 0);
   if (g_layer && g_on_screen) {
     SetBufferWithRelease set = buffer_release_api();
     if (set) {
@@ -783,7 +788,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     }
     g_rate_set = 0;  // a new layer has no rate yet
   }
-  fling(0);
+  pace(0, 0);
   send_showing();
   if (!g_started) {
     g_on_commit = dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setOnCommit");
@@ -798,10 +803,11 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
   pthread_mutex_unlock(&g_lock);
 }
 
-JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setFling(JNIEnv* env, jclass cls, jlong wait_ns) {
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPacing(JNIEnv* env, jclass cls, jlong wait_ns,
+                                                                   jlong duration_ns) {
   (void)env;
   (void)cls;
-  if (g_on_commit) fling(wait_ns);
+  if (g_on_commit) pace(wait_ns, duration_ns);
 }
 
 // How many pictures a second the host sends at most.
@@ -830,7 +836,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPanel(JNIEnv* env, j
   pthread_mutex_lock(&g_lock);
   g_left = left, g_top = top, g_width = width, g_height = height;
   g_shown = on;
-  if (!on) fling(0);
+  if (!on) pace(0, 0);
   if (g_layer) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     if (g_on_screen && g_width > 0 && g_height > 0) {

@@ -118,7 +118,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return guestAhead != 0 && requestedHz > 0
                 && android.os.SystemClock.elapsedRealtime() - guestAhead < 10000;
     }
-
     private final float defaultAspect;
     /**
      * A watch: its panel is small, as a watch's is, with round corners, in a case (WatchCase).
@@ -278,7 +277,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         super.onAttachedToWindow();
         getContext().getContentResolver().registerContentObserver(
                 Settings.Global.getUriFor("low_power"), false, saverObserver);
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29) {
             android.os.PowerManager pm = getContext().getSystemService(android.os.PowerManager.class);
             if (pm != null) {
                 // A window opened on a phone that is already hot waits for the guest's first
@@ -298,7 +297,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     protected void onDetachedFromWindow() {
         getContext().getContentResolver().unregisterContentObserver(saverObserver);
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29) {
             android.os.PowerManager pm = getContext().getSystemService(android.os.PowerManager.class);
             if (pm != null) pm.removeThermalStatusListener(heatListener);
         }
@@ -341,6 +340,29 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
         if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(right - left, bottom - top);
+    }
+
+    void onDensityChanged() {
+        if (zoomButton != null) {
+            float d = getResources().getDisplayMetrics().density;
+            int size = Math.round(ZOOM_BUTTON_DP * d);
+            int margin = Math.round(ZOOM_BUTTON_MARGIN_DP * d);
+            android.view.ViewGroup.LayoutParams raw = zoomButton.getLayoutParams();
+            if (raw instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+                lp.width = size;
+                lp.height = size;
+                lp.leftMargin = margin;
+                lp.bottomMargin = margin;
+                zoomButton.setLayoutParams(lp);
+            }
+            zoomButton.invalidate();
+        }
+        synchronized (lock) {
+            trackpadDrawn = false;
+        }
+        if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(getWidth(), getHeight());
+        draw();
     }
 
     private void updateControls() {
@@ -1051,6 +1073,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return pm != null && pm.isPowerSaveMode();
     }
 
+    /** The rate to ask for now: `requestedHz`, capped at the saver rate (60 Hz) under saver. */
     /**
      * The rate to ask for now: `requestedHz`, capped at the saver rate (60 Hz) under saver, and
      * halved where the phone is SEVERE hot or worse (see heatListener). 120 becomes 60 and 60
@@ -1152,12 +1175,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     // ---- touches ----
 
-    // Android 12 and 13 keep the last MOVE's velocity on UP. Apply the tracker's
-    // stopped-pointer timeout at lift, too.
-    private static final long POINTER_STOPPED_MS = 40;
+    private final ScrollPacing scroll = new ScrollPacing();
     private VelocityTracker velocity;
-    private float startX, startY;
-    private long lastMoveAt;
 
     private void endFling() {
         DisplayLink.fling(this, false);
@@ -1165,32 +1184,30 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         velocity = null;
     }
 
-    // Only single-finger flings. A tap, holding still before lifting or adding another
-    // finger leaves presentation alone. Never delay a new touch behind a previous fling.
-    private void trackFling(MotionEvent e) {
+    // Pace single-finger scrolling past touch slop. Drag pacing expires when the
+    // finger stops moving. Never delay a new touch behind a previous fling.
+    private void trackScroll(MotionEvent e) {
         if (mac || watch || !DisplayLink.LOADED || Build.VERSION.SDK_INT < 31) return;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             endFling();
             velocity = VelocityTracker.obtain();
-            startX = e.getX();
-            startY = e.getY();
-            lastMoveAt = -1;
+            scroll.down(e.getX(), e.getY(), ViewConfiguration.get(getContext()).getScaledTouchSlop());
         } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
             endFling();
         }
         if (velocity == null) return;
         velocity.addMovement(e);
         if (action == MotionEvent.ACTION_MOVE) {
-            lastMoveAt = e.getEventTime();
+            if (scroll.move(e.getX(), e.getY(), e.getEventTime())
+                    && !saverOn && requestedHz >= 90 && hasWindowFocus())
+                DisplayLink.drag(this, requestedHz);
         } else if (action == MotionEvent.ACTION_UP) {
             ViewConfiguration config = ViewConfiguration.get(getContext());
             velocity.computeCurrentVelocity(1000);
             double speed = Math.hypot(velocity.getXVelocity(), velocity.getYVelocity());
-            if (lastMoveAt >= 0 && e.getEventTime() - lastMoveAt <= POINTER_STOPPED_MS
-                    && speed >= config.getScaledMinimumFlingVelocity()
-                    && Math.hypot(e.getX() - startX, e.getY() - startY) > config.getScaledTouchSlop())
-                DisplayLink.fling(this, true);
+            DisplayLink.fling(this, scroll.fling(e.getX(), e.getY(), e.getEventTime(), speed,
+                    config.getScaledMinimumFlingVelocity()));
             velocity.recycle();
             velocity = null;
         }
@@ -1541,7 +1558,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             return true;
         }
         if (zoomButton != null && zoomTouch(e)) return true;
-        trackFling(e);
+        trackScroll(e);
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {

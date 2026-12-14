@@ -226,19 +226,24 @@ void restore_metal_compositor() {
 // before fwprep kept it) stays as it is, drawn on the CPU. Where the window server is kept
 // from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), the words are
 // those of fwprep's second file, which has all but the window server's (appsRestoreFile).
-void restore_replaced_words(const char* host_dir) {
+// For a phone without Metal, idroid-cpu supplies the PosterBoard fallback
+// instead. Its terminator keeps a short read from installing half the pair.
+void apply_cache_words(const char* host_dir, const char* file) {
   char p[path::kMax];
-  snprintf(p, sizeof p, "%s/%s", host_dir,
-           gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
+  snprintf(p, sizeof p, "%s/%s", host_dir, file);
   int fd = open(p, O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
-    logf("ikernel: no %s: the window server stays on the CPU", p);
+    if (errno != ENOENT) logf("ikernel: cannot open %s", p);
     return;
   }
   char text[4096];
   ssize_t n = read(fd, text, sizeof text - 1);
   close(fd);
-  if (n <= 0) return;
+  if (n < 38 || n == sizeof(text) - 1 || memchr(text, 0, n)) return;
+  if (strcmp(file, "idroid-cpu") == 0) {
+    if (memcmp(text + n - 4, "end\n", 4) != 0) return;
+    n -= 4;
+  }
   text[n] = 0;
   static const char kHex[] = "0123456789abcdef";
   char uuid[40] = "uuid ";
@@ -249,19 +254,20 @@ void restore_replaced_words(const char* host_dir) {
   uuid[37] = '\n';
   uuid[38] = 0;
   if (strncmp(text, uuid, 38) != 0) {
-    logf("ikernel: %s is another cache's: the window server stays on the CPU", p);
+    logf("ikernel: %s is another cache's: ignored", p);
     return;
   }
   struct Word { uint64_t addr; uint32_t word; };
   Word words[64];
   int count = 0;
-  for (char* line = text + 38; *line && count < 64;) {
+  for (char* line = text + 38; *line;) {
+    if (count == 64) return;
     char* end;
     uint64_t addr = strtoull(line, &end, 16);
-    if (end == line || *end != ' ') break;
+    if (end == line || *end != ' ') return;
     char* word = end + 1;
     uint64_t w = strtoull(word, &end, 16);
-    if (end == word || (*end != '\n' && *end != 0) || w > 0xFFFFFFFFull) break;
+    if (end == word || (*end != '\n' && *end != 0) || w > 0xFFFFFFFFull) return;
     if (!vm::range_in_guest(addr, 4) || (addr & 3)) {
       logf("ikernel: %s names %#llx, which is not the cache's code: nothing restored", p,
            (unsigned long long)addr);
@@ -274,7 +280,7 @@ void restore_replaced_words(const char* host_dir) {
     if (*reinterpret_cast<uint32_t*>(words[i].addr) != words[i].word &&
         !vm::write_code(words[i].addr, &words[i].word, 4))
       fatal("cache code at %#llx: %s", (unsigned long long)words[i].addr, strerror(errno));
-  logf("ikernel: %d words of the cache restored for the GPU (%s)", count, p);
+  logf("ikernel: %d cache words applied (%s)", count, p);
 }
 
 // Every iPhone's counter runs at 24 MHz, and the firmware's audio libraries were built
@@ -616,7 +622,10 @@ void map_shared_cache(const char* guest_dir) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
     // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
     if (identity::ios()) restore_metal_compositor();
-    else if (!identity::mac()) restore_replaced_words(host);
+    else if (!identity::mac())
+      apply_cache_words(host, gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
+  } else if (identity::phone()) {
+    apply_cache_words(host, "idroid-cpu");
   }
   if (identity::phone()) set_counter_rate();
   patch_shared_cache_fast_svc();

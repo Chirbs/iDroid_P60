@@ -108,6 +108,15 @@ final class Kernel {
             } catch (IllegalArgumentException e) {
                 return launchFailed(c, boot, "Invalid phone display option", e);
             }
+            // Use the resolved scale, including Battery Saver and command-line overrides.
+            // A pre-upgrade installation may have an untracked cache at either scale.
+            int scale = display == null ? 3 : display.scale;
+            int previous = prefs.getInt("boot-scale", 0);
+            if (previous != scale) {
+                if (PhoneDisplay.refreshScale(new File(home, "root"), previous, scale))
+                    prefs.edit().putInt("boot-scale", scale).commit();
+                else Log.w(TAG, "could not refresh MobileGestalt scale");
+            }
             if (display != null && !extra.contains("--phone-display")) {
                 cmd.add("--phone-display");
                 cmd.add(display.spec());
@@ -290,6 +299,40 @@ final class Kernel {
         while (panelAnswers() && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
         Device.select(c, d);
+    }
+
+    /** Where a deleted system goes until it is all deleted (deleteSystem, finishDeleting). */
+    static File trash(Context c) {
+        return new File(c.getFilesDir(), "deleting");
+    }
+
+    /**
+     * Takes a device's system away (tiann/iDroid#1291): its root, with the apps and data on
+     * it, and what is left of a download or an install, so that the device has no firmware
+     * again. The device's settings and logs stay. A system that runs is powered off first.
+     * All of it is moved aside under boot's lock, so a boot asked for meanwhile finds no
+     * firmware; finishDeleting then frees the storage. Returns whether all of it moved.
+     */
+    static synchronized boolean deleteSystem(Context c, Device d) {
+        if (d == Device.current(c)) switchTo(c, d);
+        File home = d.home(c), trash = trash(c);
+        trash.mkdirs();
+        boolean moved = true;
+        for (String name : new String[] {"root", "root.new", "firmware"}) {
+            File f = new File(home, name);
+            if (!f.exists()) continue;
+            File to = new File(trash, d.model + "-" + name + "-" + System.nanoTime());
+            if (!f.renameTo(to)) {
+                Log.w(TAG, "cannot move " + f + " aside");
+                moved = false;
+            }
+        }
+        return moved;
+    }
+
+    /** Deletes what deleteSystem moved aside, a deletion an ended app left too; returns whether all is gone. */
+    static boolean finishDeleting(Context c) {
+        return FirmwareInstall.deleteTree(trash(c));
     }
 
     /** Finish a requested restart even if its activity goes away while the guest stops. */

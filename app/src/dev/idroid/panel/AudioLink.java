@@ -4,13 +4,16 @@ package dev.idroid.panel;
 
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.os.Build;
 import android.util.Log;
 
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -18,16 +21,42 @@ import java.nio.ByteOrder;
  * The client end of ikernel's audio link (kernel/hostlink.h): what the phone's speaker
  * plays, played on this device. The link is up once the phone's audio server is, and sends
  * samples only while something plays there. Reconnects for as long as it runs.
+ *
+ * The AudioTrack is stopped while silent so AudioFlinger does not starve
+ * and accumulate idle underruns, uses low-latency mode with a compact jitter buffer, and
+ * publishes its live output latency so HapticLink can align concurrent haptics with the
+ * acoustic output.
  */
 final class AudioLink {
     private static final String TAG = "iDroidAudio";
     private static final int FORMAT = 0x55414449;  // 'IDAU'
+    /** Silence after the last received PCM chunk before stopping the track to avoid underruns. */
+    private static final int IDLE_MS = 50;
+    /** Target jitter cushion ahead of the playback head: absorbs a 21.3 ms guest IO cycle. */
+    private static final int TARGET_MS = 25;
+    /** Requested track capacity, subject to Android's minimum. */
+    private static final int BUFFER_MS = 60;
+    /** Discard oldest queued stream frames if total lag exceeds this threshold. */
+    private static final int MAX_LAG_MS = 120;
+    /** Upper bound on reported audio-to-haptic sync delay. */
+    private static final int MAX_SYNC_MS = 250;
+    /** Conservative initial HAL output latency estimate until AudioTrack.getTimestamp locks in. */
+    private static final int DEFAULT_HAL_MS = 25;
 
     private volatile boolean running = true;
     private boolean started;
     private int port = PanelLink.PORT + 1;
     private volatile Socket socket;
     private Thread thread;
+    private volatile int latencyMs;
+
+    /**
+     * Current end-to-end speaker output latency in milliseconds while audio is actively playing,
+     * or 0 while silent. Used by HapticLink to keep concurrent haptics aligned with sound.
+     */
+    int outputLatencyMs() {
+        return latencyMs;
+    }
 
     synchronized void start(int port) {
         if (!running || started || port <= 0) return;
@@ -45,6 +74,7 @@ final class AudioLink {
             s = socket;
             t = thread;
         }
+        latencyMs = 0;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
@@ -53,9 +83,11 @@ final class AudioLink {
 
     private void run() {
         byte[] header = new byte[16];
+        AudioTimestamp ts = new AudioTimestamp();
         long playedMs = 0;  // how long this connection lasted, for the line a break writes
         while (running) {
             AudioTrack track = null;
+            playedMs = 0;
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress("127.0.0.1", port), 1000);  // the port after the panel's
                 s.setTcpNoDelay(true);
@@ -63,8 +95,6 @@ final class AudioLink {
                     if (!running) break;
                     socket = s;
                 }
-                final long openedAt = android.os.SystemClock.elapsedRealtime();
-                playedMs = 0;
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 in.readFully(header);
                 ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
@@ -73,7 +103,10 @@ final class AudioLink {
                     throw new IOException("unexpected format");
                 int frame = channels * 2;
                 int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
-                int tenth = rate / 10 * frame;  // bytes in 100 ms
+                int minBytes = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT);
+                if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
+                int bufBytes = Math.max(minBytes, rate * BUFFER_MS / 1000 * frame);
+                bufBytes += (frame - bufBytes % frame) % frame;
                 track = new AudioTrack.Builder()
                         .setAudioAttributes(new AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -81,92 +114,199 @@ final class AudioLink {
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setSampleRate(rate).setChannelMask(mask)
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                        .setBufferSizeInBytes(Math.max(2 * tenth,
-                                AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)))
+                        .setBufferSizeInBytes(bufBytes)
                         .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                         .build();
-                track.play();
+                int bufFrames = Math.max(1, track.getBufferSizeInFrames());
+                int target = Math.min(rate * TARGET_MS / 1000, Math.max(1, bufFrames / 2));
+                // Start as soon as the cushion is queued. A short alert may never fill the
+                // whole track, which is the default start threshold on streaming tracks.
+                if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target);
+                int maxLagBytes = Math.max(bufBytes, rate * MAX_LAG_MS / 1000 * frame);
+                int keepBytes = (target + rate * 15 / 1000) * frame;
+                byte[] buf = new byte[Math.max(frame, rate / 100 * frame)];  // up to 10 ms per read
+                byte[] cushion = new byte[target * frame];
+                int carry = 0;
+                float level = 0;
+                long written = 0;
+                long played = 0;
+                int lastHead = 0;
+                int playing = rate;
+                boolean rateAdjustable = true;
+                boolean trackActive = false;
+                // What the link did in the last five seconds, said once it is over: "no sound"
+                // is the question these answer. The peak says which silence it is — all zeros
+                // with frames coming in is the phone mixing nothing into this device (a muted
+                // category, a media volume of 0, a session iOS never made current), while a loud
+                // peak with nothing heard puts it on this side (the track, the output's route).
+                int framesIn = 0, dry = 0, dropped = 0, peak = 0;
+                long said = android.os.SystemClock.elapsedRealtime();
+                long drainDeadline = 0;
+                int halLatencyMs = DEFAULT_HAL_MS;
                 // The track's own clock, not only the stream's: a device whose output is not
-                // this rate resamples, and a track running faster than the samples come in is
-                // one of the two ways sound carries nothing under a healthy link.
+                // this rate resamples, and a track that took a rate other than the one asked
+                // for is one of the two ways sound carries nothing under a healthy link.
                 Log.i(TAG, "playing " + rate + " Hz, " + channels + " channels, 16 bits; track "
-                        + track.getSampleRate() + " Hz, buffer " + track.getBufferSizeInFrames() + " frames");
-                // 20 ms of samples a wake, not 10: the track holds 80 ms ahead, so twice the
-                // chunk still leaves it fed, and this thread wakes half as often to do it (with
-                // one write of the same bytes, not two).
-                byte[] samples = new byte[tenth / 5];
-                final int target = rate * 8 / 100;      // frames the track should have ahead: 80 ms
-                byte[] cushion = new byte[target * frame];  // that much silence
-                float level = 0;                        // frames it has, averaged over half a second
-                int written = 0;                        // frames given to it (wraps, as its position does)
-                int playing = track.getSampleRate();    // the rate it plays at
-                // What went wrong with it, once in five seconds and only where something did:
-                // a track that keeps running dry (samples late or never), and one that is far
-                // behind (its sound dropped). A link that plays and says nothing more is the
-                // one the phone's server is feeding.
-                int framesIn = 0, dry = 0, skips = 0;
-                int peak = 0;                           // the loudest sample in that window
-                long since = android.os.SystemClock.elapsedRealtime();
+                        + track.getSampleRate() + " Hz, buffer " + bufFrames + " frames, "
+                        + "a hal latency of " + halLatencyMs + " ms");
                 while (running) {
-                    in.readFully(samples);
-                    framesIn += samples.length / frame;
-                    for (int i = 0; i < samples.length; i += 2) {
-                        int sample = (short) ((samples[i] & 0xff) | (samples[i + 1] << 8));
+                    if (trackActive && carry == 0) {
+                        int avail = in.available();
+                        int head = track.getPlaybackHeadPosition();
+                        int delta = head - lastHead;
+                        if (delta > 0) {
+                            played += delta;
+                            lastHead = head;
+                        }
+                        long aheadFrames = written - played;
+                        long totalLagBytes = Math.max(0L, aheadFrames) * frame + avail;
+                        if (totalLagBytes > maxLagBytes && avail >= frame) {
+                            long skip = Math.min(avail, totalLagBytes - keepBytes);
+                            skip -= skip % frame;
+                            dropped += (int) Math.min(skip, Integer.MAX_VALUE);
+                            while (skip > 0) {
+                                int drop = (int) Math.min(skip, buf.length);
+                                in.readFully(buf, 0, drop);
+                                skip -= drop;
+                            }
+                        }
+                    }
+                    int n;
+                    try {
+                        n = in.read(buf, carry, buf.length - carry);
+                    } catch (SocketTimeoutException e) {
+                        if (trackActive) {
+                            // Older releases wait for a full buffer before starting. Finish
+                            // priming short clips with silence so their first frames play.
+                            if (Build.VERSION.SDK_INT < 31 && written < bufFrames) {
+                                while (written < bufFrames) {
+                                    int pad = (int) Math.min(target, bufFrames - written);
+                                    writeFully(track, cushion, pad * frame);
+                                    written += pad;
+                                }
+                            }
+                            // Keep the track running until the tail has played. A new burst
+                            // during this wait appends to the same stream. Bound the wait
+                            // in case a route change stalls the playback head.
+                            long now = android.os.SystemClock.uptimeMillis();
+                            if (drainDeadline == 0) drainDeadline = now + MAX_SYNC_MS;
+                            int delta = track.getPlaybackHeadPosition() - lastHead;
+                            long remaining = written - played - Math.max(0, delta);
+                            if (remaining > 0 && now < drainDeadline) {
+                                int waitMs = (int) Math.min(IDLE_MS, (remaining * 1000 + rate - 1) / rate);
+                                s.setSoTimeout(Math.max(1, waitMs));
+                                continue;
+                            }
+                            track.stop();
+                            if (rateAdjustable && playing != rate) {
+                                track.setPlaybackRate(rate);
+                                playing = rate;
+                            }
+                            trackActive = false;
+                            latencyMs = 0;
+                            written = 0;
+                            played = 0;
+                            s.setSoTimeout(0);
+                        }
+                        continue;
+                    }
+                    if (n < 0) break;
+                    framesIn += n / frame;
+                    for (int i = 0; i + 1 < n; i += 2) {
+                        int sample = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
                         int level16 = sample < 0 ? -sample : sample;
                         if (level16 > peak) peak = level16;
                     }
-                    int ahead = written - track.getPlaybackHeadPosition();
-                    if (ahead <= 0) {
-                        ++dry;
-                        // Sound starts, or the track ran dry: samples arrive a cycle of the
-                        // phone's mixer at a time and not evenly, so the track gets a head
-                        // start, or it would run dry at every late cycle from here on.
-                        written += Math.max(0, track.write(cushion, 0, cushion.length)) / frame;
+                    if (drainDeadline != 0) {
+                        drainDeadline = 0;
+                        if (trackActive) s.setSoTimeout(IDLE_MS);
+                    }
+                    int total = carry + n;
+                    int usable = total - (total % frame);
+                    int rem = total - usable;
+                    if (usable == 0) {
+                        carry = rem;
+                        continue;
+                    }
+                    if (!trackActive) {
+                        lastHead = track.getPlaybackHeadPosition();
+                        written = 0;
+                        played = 0;
+                        // Prime <= half the track buffer before play() so start never blocks
+                        // and AudioFlinger sees data on its first mixer cycle (zero startup underrun).
+                        int cw = writeFully(track, cushion, cushion.length);
+                        written += cw / frame;
+                        latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
+                        track.play();
+                        trackActive = true;
+                        int w = writeFully(track, buf, usable);
+                        written += w / frame;
                         level = target;
-                    } else if (ahead * frame + in.available() > 3 * tenth) {
-                        // Far behind (the track was held up): what is over 100 ms is lost,
-                        // rather than the sound staying late.
-                        int skip = Math.min(in.available(), ahead * frame + in.available() - tenth);
-                        skip -= skip % frame;
-                        skips += skip / frame;
-                        while (skip > 0) skip -= in.skipBytes(Math.min(skip, samples.length));
+                        latencyMs = clampSyncMs(halLatencyMs + (int) (written * 1000L / rate));
+                        s.setSoTimeout(IDLE_MS);
+                    } else {
+                        int head = track.getPlaybackHeadPosition();
+                        int delta = head - lastHead;
+                        if (delta > 0) {
+                            played += delta;
+                            lastHead = head;
+                        }
+                        long ahead = written - played;
+                        if (ahead <= 0) {
+                            ++dry;
+                            // Underrun after a host stall: re-prime a short jitter cushion.
+                            int cw = writeFully(track, cushion, cushion.length);
+                            written += cw / frame;
+                            ahead = cw / frame;
+                            level = target;
+                        }
+                        // Clock drift compensation when AudioTrack allows playback-rate adjustment.
+                        // FastMixer tracks run at fixed native rate and reject setPlaybackRate().
+                        if (rateAdjustable) {
+                            level += (ahead - level) / 50f;
+                            float off = Math.max(-1f, Math.min(1f, (level - target) / target));
+                            int now = rate + Math.round(off * 10) * rate / 2000;
+                            if (now != playing) {
+                                if (track.setPlaybackRate(now) == AudioTrack.SUCCESS) {
+                                    playing = now;
+                                } else {
+                                    rateAdjustable = false;
+                                    playing = rate;
+                                }
+                            }
+                        }
+                        int w = writeFully(track, buf, usable);
+                        written += w / frame;
+                        long queuedFrames = Math.max(0L, written - played);
+                        int queuedMs = (int) (queuedFrames * 1000L / rate);
+                        int measured = measureLatencyMs(track, ts, written, rate, queuedMs);
+                        if (measured >= 0) {
+                            halLatencyMs = Math.max(0, Math.min(MAX_SYNC_MS, measured - queuedMs));
+                            latencyMs = clampSyncMs(measured);
+                        } else {
+                            latencyMs = clampSyncMs(halLatencyMs + queuedMs);
+                        }
                     }
-                    // The phone's clock and this device's are not one (the emulator's differ
-                    // by a thousandth): the track plays up to half a percent slower or
-                    // faster, as it has less or more ahead than it should.
-                    level += (ahead - level) / 50;
-                    float off = Math.max(-1, Math.min(1, (level - target) / target));
-                    int now = rate + Math.round(off * 10) * rate / 2000;
-                    if (now != playing) {
-                        track.setPlaybackRate(now);
-                        playing = now;
-                    }
-                    int w = track.write(samples, 0, samples.length);
-                    if (w < 0) throw new IOException("AudioTrack: " + w);
-                    written += w / frame;
-                    long at = android.os.SystemClock.elapsedRealtime();
-                    playedMs = at - openedAt;  // the connection's uptime, for a break's line
-                    // Said every five seconds, and not only where something went wrong: "no
-                    // sound" is the question this line answers. The peak says which silence it
-                    // is — all zeros with frames coming in is the phone mixing nothing into
-                    // this device (a muted category, a media volume of 0, a session iOS never
-                    // made current: apps' sound and not the system's), while a loud peak with
-                    // nothing heard puts it on this side (the track, the output's route).
-                    if (at - since >= 5000) {
-                        Log.i(TAG, "in " + (at - since) / 1000 + " s: " + framesIn + " frames in, "
-                                + dry + " dry, " + skips + " skipped behind, peak " + peak
-                                + " of " + Short.MAX_VALUE + ", playing at " + playing + " Hz");
-                        since = at;
-                        framesIn = dry = skips = 0;
-                        peak = 0;
+                    if (rem > 0) System.arraycopy(buf, usable, buf, 0, rem);
+                    carry = rem;
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    playedMs = played * 1000 / rate;  // the sound this connection has played
+                    if (now - said >= 5000) {
+                        Log.i(TAG, "in " + (now - said) / 1000 + " s: " + framesIn + " frames in, "
+                                + dry + " dry, " + dropped + " bytes dropped behind, peak " + peak
+                                + " of " + Short.MAX_VALUE + ", playing at " + playing + " Hz, "
+                                + "latency " + latencyMs + " ms");
+                        said = now;
+                        framesIn = dry = dropped = peak = 0;
                     }
                 }
             } catch (IOException | RuntimeException e) {
-                // Not running yet, gone, or no way to play this: try again. The difference
-                // matters: a link that ends after a second of sound and one that never opened
-                // both read as "no sound", and the phone's log only says the client left.
-                Log.w(TAG, "the audio link: " + e + (playedMs > 0 ? " (after " + playedMs + " ms)" : ""));
+                // A connection that had been playing and one that never opened both read as
+                // "no sound": the phone's log only says the client left.
+                if (running) Log.w(TAG, "the audio link: " + e + (playedMs > 0 ? " (after " + playedMs + " ms)" : ""));
             } finally {
+                latencyMs = 0;
                 synchronized (this) {
                     socket = null;
                 }
@@ -178,5 +318,33 @@ final class AudioLink {
                 return;
             }
         }
+    }
+
+    private static int writeFully(AudioTrack track, byte[] samples, int length) throws IOException {
+        int offset = 0;
+        while (offset < length) {
+            int n = track.write(samples, offset, length - offset);
+            if (n <= 0) throw new IOException("AudioTrack write: " + n);
+            offset += n;
+        }
+        return offset;
+    }
+
+    /**
+     * Computes how long until the frame at `written` leaves the speaker, using AudioTrack's
+     * presentation timestamp. Returns -1 when no valid timestamp is available yet.
+     */
+    private static int measureLatencyMs(AudioTrack track, AudioTimestamp ts, long written, int rate, int queuedMs) {
+        if (!track.getTimestamp(ts)) return -1;
+        if (ts.framePosition < 0 || ts.framePosition > written) return -1;
+        long nowNs = System.nanoTime();
+        long presentNs = ts.nanoTime + (written - ts.framePosition) * 1_000_000_000L / rate;
+        long delayMs = (presentNs - nowNs) / 1_000_000L;
+        if (delayMs < queuedMs - 20 || delayMs > MAX_SYNC_MS * 2L) return -1;
+        return (int) Math.max(0L, delayMs);
+    }
+
+    private static int clampSyncMs(int ms) {
+        return Math.max(0, Math.min(MAX_SYNC_MS, ms));
     }
 }

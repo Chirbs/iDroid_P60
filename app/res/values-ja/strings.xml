@@ -174,9 +174,21 @@
     <string name="settings_watch_charger_on">この端末に合わせて充電し、放置するとナイトスタンドモードを表示します</string>
     <string name="settings_watch_charger_off">手首に装着中（バッテリー駆動）</string>
     <string name="settings_device_busy">ファームウェアのダウンロードまたはインストールが進行中です。一時停止するか完了をお待ちください。</string>
+    <string name="settings_delete_system">システムを削除</string>
+    <string name="settings_delete_system_detail">インストール済みシステムが使っているストレージを解放します</string>
+    <string name="settings_delete_system_choose">どのシステムを削除しますか？</string>
+    <string name="settings_delete_system_confirm">%2$s の %1$s を削除しますか？</string>
+    <string name="settings_delete_system_confirm_detail">中のアプリとデータも一緒に削除されます。%1$s を再び使うには、ファームウェアをもう一度ダウンロードして準備する必要があります。</string>
+    <string name="settings_delete_system_running">%1$s は先に電源オフになります。</string>
+    <string name="settings_delete_system_delete">削除</string>
+    <string name="settings_delete_system_done">システムを削除しました（%1$s を解放）</string>
+    <string name="settings_delete_system_failed">システムを完全には削除できませんでした。</string>
+    <string name="settings_refresh_capped">%1$d Hz はこの画面に今許されている上限（%2$d Hz）を超えています。Android 側の表示設定にあるリフレッシュレートの制限が画面をそこに留めています。上限を外すと本来の速さになります。</string>
     <string name="settings_refresh">リフレッシュレート</string>
     <string name="settings_refresh_auto">自動</string>
     <string name="settings_refresh_auto_detail">自動：この画面のリフレッシュレートに合わせて描画します</string>
+    <string name="settings_refresh_120">120 Hz</string>
+    <string name="settings_refresh_120_detail">120 Hz：この画面で最も滑らかな動き。発熱と電池の消費は増えます</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_60_detail">60 Hz：安定した動作と省電力</string>
     <string name="settings_refresh_30">30 Hz（低スペック端末向け）</string>
@@ -190,7 +202,7 @@
     <string name="settings_feedback">問題を報告</string>
     <string name="settings_feedback_detail">GitHub でバグ報告・質問・アイデアを投稿</string>
     <string name="settings_logs">ログを共有</string>
-    <string name="settings_logs_detail">iOS、GPU、セットアップのログを ZIP ファイルにまとめます</string>
+    <string name="settings_logs_detail">iOS、GPU、セットアップのログを 2 つの ZIP ファイルにまとめます。一方は .txt 名で、そのまま送れます</string>
     <string name="logs_collecting">ログを収集中…</string>
     <string name="logs_failed">ログを収集できませんでした：%1$s</string>
     <string name="settings_about">このアプリについて</string>
@@ -225,6 +237,9 @@
     <string name="diag_ended">終了</string>
     <string name="diag_host">空きメモリ  %1$d / %2$d MiB\nAndroid サーマル状態  %3$s</string>
     <string name="diag_boot">起動経過時間  %1$s\nプロセス開始  %2$s\nパネル接続  %3$s\n初回フレーム検出  %4$s\nホーム準備完了信号  %5$s\n要求された描画方式  %9$s\n\n最終フレームからの経過  %6$s\n直近のサンプル  %7$s fps（%8$s 前）\n\nパネル表示中のみ計測されます。静止画面では更新が 0 になることがあります。</string>
+    <string name="diag_quiet">この起動のログで GPU ホストが拒否したパイプラインはありません。</string>
+    <string name="diag_refused">GPU ホストが拒否したパイプライン（%1$d / %2$d 行）：\n%3$s</string>
+    <string name="diag_nolog">GPU ホストのログはまだありません（files/gpu-host.log）。</string>
     <string-array name="diag_heat"><item>正常</item><item>軽度</item><item>中度</item><item>重度</item><item>危険</item><item>緊急</item><item>シャットダウン</item></string-array>
 
     <string name="exit_title">直近のゲスト異常終了</string>
@@ -243,6 +258,14 @@
     <string name="exit_launch">カーネルの起動に失敗しました</string>
     <string name="exit_status">ゲストは %1$d 秒後に終了しました（ステータス %2$d）\n最後のログカテゴリ（無関係の場合あり）— %3$s</string>
     <string-array name="exit_categories"><item>不明</item><item>ゲストブレークポイント</item><item>パニック</item><item>アボート</item><item>終了</item></string-array>
+    <!-- 別の iDroid が入れた iOS（SetupActivity、SharedRoot）：このプロジェクトと並べて作った
+         アプリ（scripts/build-apk.sh、IDROID_FORK）は、run-as でその iOS をそのまま使えます。 -->
+    <string name="shared_root_body">この端末の別の iDroid が iOS をインストール済みです。このアプリは自前の iOS をダウンロードして展開する代わりに、それを使えます。共有は 1 度に 1 つです。</string>
+    <string name="shared_root_on">別の iDroid が入れた %1$s の iOS を使っています。</string>
+    <string name="shared_root_off">このアプリ自身の iOS に戻す</string>
+    <string name="shared_root_use">%1$s の iOS を使う</string>
+    <string name="settings_guide">セットアップガイド</string>
+    <string name="settings_guide_detail">ファームウェア、権限、最初の起動</string>
     <string name="running_channel">システム実行中</string>
     <string name="running_title">iOS を実行中</string>
     <string name="running_text">通知やタイマーが動作し続けるよう、バックグラウンドで実行を維持しています。</string>

@@ -153,7 +153,7 @@ enum Device {
     static int[] macPanelGeometry(Context c) {
         android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
         android.hardware.display.DisplayManager dman = c.getSystemService(android.hardware.display.DisplayManager.class);
-        android.view.Display disp = MacExternalDisplay.pickDisplay(c);
+        android.view.Display disp = MacExternalDisplay.pickBootDisplay(c);
         if (disp == null && dman != null) disp = dman.getDisplay(android.view.Display.DEFAULT_DISPLAY);
         if (disp != null) disp.getRealMetrics(dm);
         else dm = c.getResources().getDisplayMetrics();

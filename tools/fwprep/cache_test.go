@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"maps"
@@ -58,18 +60,20 @@ func TestHostOptions(t *testing.T) {
 		hwcap   func(uint64) bool
 		ldar    bool
 		noPauth bool
+		noLse2  bool
 	}{
-		{"Android without RCpc or PAuth", "android", "arm64", hw(), true, true},
-		{"Android with both", "android", "arm64", hw(hwcapLRCPC, hwcapPACA), false, false},
-		{"Android without RCpc", "android", "arm64", hw(hwcapPACA), true, false},
-		{"Android without PAuth", "android", "arm64", hw(hwcapLRCPC), false, true},
-		{"Linux without RCpc or PAuth", "linux", "arm64", hw(), true, true},
-		{"a Mac: the defaults", "darwin", "arm64", hw(), false, false},
-		{"not arm64", "android", "386", hw(), false, false},
+		{"Android without RCpc, PAuth or LSE2", "android", "arm64", hw(), true, true, true},
+		{"Android with all", "android", "arm64", hw(hwcapLRCPC, hwcapPACA, hwcapUSCAT), false, false, false},
+		{"Android without RCpc", "android", "arm64", hw(hwcapPACA, hwcapUSCAT), true, false, false},
+		{"Android without PAuth", "android", "arm64", hw(hwcapLRCPC, hwcapUSCAT), false, true, false},
+		{"Android without LSE2", "android", "arm64", hw(hwcapLRCPC, hwcapPACA), false, false, true},
+		{"Linux without RCpc, PAuth or LSE2", "linux", "arm64", hw(), true, true, true},
+		{"a Mac: the defaults", "darwin", "arm64", hw(), false, false, false},
+		{"not arm64", "android", "386", hw(), false, false, false},
 	} {
 		got := hostOptions(c.goos, c.goarch, c.hwcap)
-		if got != (Options{Ldar: c.ldar, NoPauth: c.noPauth}) {
-			t.Errorf("%s: got %+v, want Ldar %v NoPauth %v", c.name, got, c.ldar, c.noPauth)
+		if want := (Options{Ldar: c.ldar, NoPauth: c.noPauth, NoLse2: c.noLse2}); got != want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, want)
 		}
 	}
 }
@@ -192,6 +196,63 @@ func TestRewriteCodeXpaci(t *testing.T) {
 		}
 		if got := words(b, m.foff+0x1000, m.foff+0x1004); !slices.Equal(got, want) {
 			t.Errorf("NoPauth %v: got %#08x, want %#08x", o.NoPauth, got, want)
+		}
+	}
+}
+
+// The lookup in a method cache, from the assembler: only a host without LSE2 gets the check of
+// an address read as 0, and only where every instruction around it is the expected one.
+func TestRewriteMethodLookup(t *testing.T) {
+	lookup := []uint32{
+		0xA8FF25B1, //    ldp  x17, x9, [x13], #-16
+		0xEB01013F, //    cmp  x9, x1
+		0x54000081, //    b.ne 1f
+		0xCA01014A, // 2: eor  x10, x10, x1
+		0xCA10014A, //    eor  x10, x10, x16
+		0xD61F0220, //    br   x17
+		0xB4000089, // 1: cbz  x9, 3f
+		0xEB0A01BF, //    cmp  x13, x10
+		0x54FFFF02, //    b.hs to the ldp
+		0xD503201F, //    nop
+		0xD503201F, // 3: the miss
+	}
+	const eor, next = 3, 6
+	with := func(i int, w uint32) []uint32 { l := slices.Clone(lookup); l[i] = w; return l }
+	run := func(code []uint32, o Options) ([]uint32, int) {
+		b, m := pauthImage("/usr/lib/libobjc.A.dylib")
+		binary.LittleEndian.PutUint64(b[m.foff+32+72+40:], uint64(len(code)*4)) // __text's size
+		for i, w := range code {
+			binary.LittleEndian.PutUint32(b[m.foff+0x1000+uint64(i)*4:], w)
+		}
+		n := rewriteCode(b, m, o)
+		if again := rewriteCode(b, m, o); again != 0 {
+			t.Errorf("second pass rewrote %d", again)
+		}
+		var got []uint32
+		for i := range code {
+			got = append(got, binary.LittleEndian.Uint32(b[m.foff+0x1000+uint64(i)*4:]))
+		}
+		return got, n
+	}
+	if got, n := run(lookup, Options{NoLse2: true}); n != 1 || !slices.Equal(got, with(eor, 0xB40000F1)) { // cbz x17, 3b
+		t.Errorf("rewrote %d: %#08x", n, got)
+	}
+	for _, c := range []struct {
+		name string
+		code []uint32
+		o    Options
+	}{
+		{"a host with LSE2", lookup, Options{Ldar: true, NoPauth: true}},
+		{"another load", with(0, 0xA9402511), Options{NoLse2: true}},
+		{"another compare", with(1, 0xEB02013F), Options{NoLse2: true}},
+		{"b.eq", with(2, 0x54000080), Options{NoLse2: true}},
+		{"b.ne out of the section", with(2, 0x54001001), Options{NoLse2: true}},
+		{"b.ne before the section", with(2, 0x54FFF001), Options{NoLse2: true}},
+		{"no cbz x9 there", with(next, 0xB400008A), Options{NoLse2: true}},
+		{"the section's start", lookup[eor:], Options{NoLse2: true}},
+	} {
+		if got, n := run(c.code, c.o); n != 0 || !slices.Equal(got, c.code) {
+			t.Errorf("%s: rewrote %d: %#08x", c.name, n, got)
 		}
 	}
 }
@@ -507,5 +568,71 @@ func TestMacCodePatchesAppliedAndNotRestored(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, appsRestoreFile)); err == nil {
 		t.Fatal("saveAppsRestore wrote apps restore file for non-GPU-restorable macOS cache")
+	}
+}
+
+func TestCPUOverlay(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	path := filepath.Join(dir, cpuFile)
+	write := func(name string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(name, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	header := make([]byte, 0x100)
+	write(main, header)
+	if err := saveCPUOverlay(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("overlay for an unknown UUID")
+	}
+
+	id, _ := hex.DecodeString(phoneCacheUUID)
+	copy(header[0x58:], id)
+	write(main, header)
+	b := patchCacheFile(0x48)
+	le.PutUint32(b[0x40+28:], 5)
+	sum := sha256.Sum256(b[0x1040:0x1044])
+	old, active := codePatches, activePatches
+	defer func() { codePatches, activePatches = old, active }()
+	codePatches = []codePatch{
+		{cpuSubcache: ".36", addr: 0x10040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x11110000}},
+		{cpuSubcache: ".17", addr: 0x30040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x22220000}},
+	}
+	activePatches = codePatches
+	unchanged := slices.Clone(b)
+	if _, err := applyCodePatches(b); err != nil || !bytes.Equal(b, unchanged) {
+		t.Fatal("CPU-only change reached the shared cache")
+	}
+	write(main+".36", b)
+	le.PutUint64(unchanged[0x40:], 0x30000)
+	b = slices.Clone(unchanged)
+	b[0x1040]++
+	write(main+".17", b)
+	if saveCPUOverlay(dir) == nil {
+		t.Fatal("accepted different code")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("part of an overlay was published")
+	}
+	write(main+".17", unchanged)
+	for range 2 {
+		if err := saveCPUOverlay(dir); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != "uuid "+phoneCacheUUID+"\n10040 11110000\n30040 22220000\nend\n" {
+			t.Fatalf("bad CPU file %q, %v", got, err)
+		}
+	}
+	write(main+".17", b)
+	if saveCPUOverlay(dir) == nil {
+		t.Fatal("accepted changed code after an update")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("stale CPU overlay remains")
 	}
 }
