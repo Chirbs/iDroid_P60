@@ -551,14 +551,18 @@ final class CameraLink implements Closeable {
         String found = null;
         java.util.Set<String> candidates = new java.util.LinkedHashSet<>(logical.getPhysicalCameraIds());
         if (candidates.isEmpty()) {
-            for (String id : manager.getCameraIdList()) {
-                try {
-                    if (Integer.valueOf(CameraCharacteristics.LENS_FACING_BACK)
-                            .equals(manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)))
-                        candidates.add(id);
-                } catch (CameraAccessException | IllegalArgumentException e) {
-                    // not readable: not this one
+            try {
+                for (String id : manager.getCameraIdList()) {
+                    try {
+                        if (Integer.valueOf(CameraCharacteristics.LENS_FACING_BACK)
+                                .equals(manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)))
+                            candidates.add(id);
+                    } catch (CameraAccessException | IllegalArgumentException e) {
+                        // not readable: not this one
+                    }
                 }
+            } catch (CameraAccessException | IllegalArgumentException e) {
+                return null;  // the list itself is not readable
             }
         }
         for (String id : candidates) {
