@@ -130,9 +130,9 @@ packed store or an acceptance that the recorded file is this tree's, not Metal's
 
 | Step | Patch | State |
 | --- | --- | --- |
-| 0 — hold the format at all | `0046` | **written**: `YCbCrCodes::of` answered `None` for a packed format read as codes, so 546's representation was `NotImplemented` before any of the steps below ran — the refusal the camera actually hits. The code twins now read as codes. |
-| 2 — render a pipeline into it | `0045` | **in, CI-validated** (`series`: applies, reads as saved; `commits`: compiles): `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The store and load helpers of patch 0036 already render through an `R32G32B32A32_SFLOAT` image of floats, which is the format a packed attachment is filled with too, so step 3 extends those helpers rather than inventing a pipeline. |
-| 1 — hold the codes as planes | `0047` | **written**: `plane_formats` names the packed code formats' planes as `R32Uint` words (`packed_words`: 3 codes to 4 bytes), and `new_ycbcr_texture` makes each plane `ceil(codes / 3)` words wide, so the camera's `x420` surface is held (640 luma codes a row are 214 words, 856 bytes). Still to come for a shader to read one: the translator's word decode (`PLANE_CLASS`, `shape_bits`, the arms in `lower/texture/planes.rs`) — until then a texture of the format is held and refused a shader's read. | `plane_formats` gains the packed formats over `R32Uint` planes, `PLANE_CLASS`/`handle_kind`/`shape_bits` a word-per-texel shape, the decode arms in `lower/texture/planes.rs`, and the runtime's `new_ycbcr_texture` |
+| 0 — hold the format at all | `0050` | **written**: `YCbCrCodes::of` answered `None` for a packed format read as codes, so 546's representation was `NotImplemented` before any of the steps below ran — the refusal the camera actually hits. The code twins now read as codes. |
+| 2 — render a pipeline into it | `0049` | **in, CI-validated** (`series`: applies, reads as saved; `commits`: compiles): `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The store and load helpers of patch 0036 already render through an `R32G32B32A32_SFLOAT` image of floats, which is the format a packed attachment is filled with too, so step 3 extends those helpers rather than inventing a pipeline. |
+| 1 — hold the codes as planes | `0051` | **written**: `plane_formats` names the packed code formats' planes as `R32Uint` words (`packed_words`: 3 codes to 4 bytes), and `new_ycbcr_texture` makes each plane `ceil(codes / 3)` words wide, so the camera's `x420` surface is held (640 luma codes a row are 214 words, 856 bytes). Still to come for a shader to read one: the translator's word decode (`PLANE_CLASS`, `shape_bits`, the arms in `lower/texture/planes.rs`) — until then a texture of the format is held and refused a shader's read. | `plane_formats` gains the packed formats over `R32Uint` planes, `PLANE_CLASS`/`handle_kind`/`shape_bits` a word-per-texel shape, the decode arms in `lower/texture/planes.rs`, and the runtime's `new_ycbcr_texture` |
 | 3 — render into the planes | — | after 1: `renders_planes`, `pass.rs`'s hard-coded `pf == RGB84202P`, and the three packed helper shaders |
 | 4 — the store's rule | — | the rule is written down (`packed_renders`' doc); the shader comes with step 3 |
 | 5 — tests | — | the translator's unit tests come with 1 and 2; the device test with 3 |
@@ -143,7 +143,7 @@ so the camera's pass would stop at the surface rather than at the pipeline.
 **What the log's refusal was.** The `NotImplemented(Format)` at attachment 546 is decided in
 `ycbcr_repr`'s `YCbCrCodes::of` lookup, not in `ycbcr_renders`: a packed format read as codes got
 `None`, `repr` fell to `NotImplemented`, and the representation had no attachment candidate. So
-`0046` (the lookup) is the fix for the refusal, and `0045` (the render rule) is the fix for the
+`0050` (the lookup) is the fix for the refusal, and `0049` (the render rule) is the fix for the
 pass that comes after it.
 
 The `GPU patches` workflow (`.github/workflows/gpu-patches.yml`) is the gate each step has to
