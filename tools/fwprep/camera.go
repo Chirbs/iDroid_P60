@@ -209,7 +209,10 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 			if name == ultraWideCamera || name == telephotoCamera { // optional: only this lens is left out
 				fmt.Fprintf(os.Stderr, "camera: %s has no D27 session presets; left out\n", name)
 				delete(seen, name)
-				if device == added[name] {
+				// A device added above is the only one with this name (the profile had none), so
+				// the lens's presence in `added` is what says the entry is ours to take back.
+				if _, isAdded := added[name]; isAdded {
+					delete(added, name)
 					removeDevice(&entries, i)
 					i--
 				}

@@ -299,13 +299,15 @@ final class CameraLink implements Closeable {
                 // The guest's lens is the back camera at a zoom: its widest where the ultra wide
                 // is asked for, its longest where the telephoto is. A camera that cannot reach
                 // it is not this lens — the next back camera may be.
-                Float zoom = null;
+                final Float zoom;
                 if (client.lens == ULTRA_WIDE_LENS) {
                     zoom = widestZoom(info);
                     if (zoom == null) continue;
                 } else if (client.lens == TELE) {
                     zoom = longestZoom(manager, info);
                     if (zoom == null) continue;
+                } else {
+                    zoom = null;
                 }
                 Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 int degrees = mount == null ? 0 : (mount + 270) % 360;
