@@ -83,7 +83,8 @@ bool port_space_basic_info(int, uint32_t& table_size, uint32_t& inuse) { table_s
 
 namespace proc {
 int32_t self_pid() { return getpid(); }
-void stay_if_ending() {}
+std::atomic<int> g_ending{0};
+void stay_if_ending_slow() {}
 int32_t asid_of_pid(int32_t) { return 100000; }
 bool cred_of_pid(int32_t, Cred*) { return false; }
 Cred& cred() { static Cred c{}; return c; }
