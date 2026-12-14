@@ -66,8 +66,10 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 		return b
 	}
 	original := read(profilePath)
-	rear := `{"Back Camera":{"width":4096,"height":3072}}`
-	both := `{"Back Camera":{"width":4096,"height":3072},"Front Camera":{"width":3264,"height":2448}}`
+	// Both are what fwprep needs (a back camera and a front one); the second is the same
+	// inventory written again, as a boot's rewrite of the profile is.
+	rear := `{"Back Camera":{"width":4096,"height":3072},"Front Camera":{"width":3264,"height":2448}}`
+	both := rear
 	run("first", rear)
 	registry := filepath.Join(root, registryDir, registryFile)
 	first := read(registry)
@@ -292,7 +294,7 @@ func TestCameraTelephotoAdded(t *testing.T) {
 	}
 	// And a profile that has the lens's own device keeps that one: no second telephoto is made.
 	var named []any
-	for _, name := range []string{"Back Camera", "Back Telephoto Camera", "Front Camera"} {
+	for _, name := range []string{"Back Camera", "Back Ultra Wide Camera", "Back Telephoto Camera", "Front Camera"} {
 		named = append(named, map[string]any{"uniqueName": name, "MultiStream": presets()})
 	}
 	source, err = plist.Marshal(map[string]any{"AVCaptureDevices": named}, plist.BinaryFormat)
@@ -302,9 +304,9 @@ func TestCameraTelephotoAdded(t *testing.T) {
 	if out, err = configureCameraProfile(source, lenses); err != nil {
 		t.Fatal(err)
 	}
-	var three struct{ AVCaptureDevices []map[string]any }
-	if _, err := plist.Unmarshal(out, &three); err != nil || len(three.AVCaptureDevices) != 3 {
-		t.Fatalf("an existing telephoto device was duplicated: %d devices, error %v", len(three.AVCaptureDevices), err)
+	var all struct{ AVCaptureDevices []map[string]any }
+	if _, err := plist.Unmarshal(out, &all); err != nil || len(all.AVCaptureDevices) != 4 {
+		t.Fatalf("an existing telephoto device was duplicated: %d devices, error %v", len(all.AVCaptureDevices), err)
 	}
 }
 

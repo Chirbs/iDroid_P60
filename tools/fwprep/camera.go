@@ -155,7 +155,7 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		}
 	}
 	if backDevice == nil && len(lenses) > 0 {
-		return nil, fmt.Errorf("the D27 profile has no back camera")
+		return nil, fmt.Errorf("the D27 firmware has no D27 back camera")
 	}
 	var active []any
 	seen := map[string]bool{}
@@ -172,7 +172,7 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		}
 		present := false
 		for _, device := range entries {
-			if unique, _ := device["uniqueName"].(string); unique != "" && profileLensName(unique) == name {
+			if unique, _ := device["uniqueName"].(string); profileLensName(unique) == name {
 				present = true
 			}
 		}
