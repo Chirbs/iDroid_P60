@@ -175,7 +175,7 @@ final class CameraLink implements Closeable {
             // an exception class is no reason to end the app either.
             if (!closed) Log.w("iDroidCamera", "Capture connection ended", e);
         } finally {
-            closeQuietly(in)
+            closeQuietly(in);
             if (client != null) {
                 Client finishing = client;
                 boolean wasCurrent;
