@@ -204,3 +204,107 @@ func TestCameraUltraWideWithoutPresets(t *testing.T) {
 		}
 	}
 }
+
+// D27 on an iPhone 14 has no telephoto device at all: the lens the app reports as the back
+// camera's longest zoom takes the back camera's device, with its own port type and format.
+func TestCameraTelephotoAdded(t *testing.T) {
+	presets := func() map[string]any {
+		return map[string]any{"AVCaptureSessionPresets": map[string]any{
+			"Common": map[string]any{}, "Photo": map[string]any{}, "High": map[string]any{"MinFrameRate": 24}}}
+	}
+	var devices []any
+	for _, name := range []string{"Back Camera", "Back Dual Wide Camera", "Front Camera"} {
+		devices = append(devices, map[string]any{"uniqueName": name, "MultiStream": presets(),
+			"stillImageNoiseReductionAndFusionScheme": 3, "hasAutoFocus": true})
+	}
+	source, err := plist.Marshal(map[string]any{"AVCaptureDevices": devices}, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wide := cameraLens{Width: 4032, Height: 3024}
+	tele := cameraLens{Width: 3088, Height: 2316}
+	lenses := map[string]cameraLens{"Back Camera": wide, ultraWideCamera: wide, telephotoCamera: tele, "Front Camera": wide}
+	out, err := configureCameraProfile(source, lenses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ AVCaptureDevices []map[string]any }
+	if _, err := plist.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	var teleDevice map[string]any
+	streams := map[string]uint64{}
+	for _, d := range got.AVCaptureDevices {
+		name, _ := d["uniqueName"].(string)
+		streams[name] = d["iDroidStream"].(uint64)
+		if name == telephotoCamera {
+			teleDevice = d
+		}
+	}
+	if len(got.AVCaptureDevices) != 4 {
+		t.Fatalf("%d devices, want 4: %v", len(got.AVCaptureDevices), streams)
+	}
+	if streams[telephotoCamera] != 8 || streams[ultraWideCamera] != 6 || streams["Back Camera"] != 5 || streams["Front Camera"] != 7 {
+		t.Fatalf("streams = %v", streams)
+	}
+	if teleDevice["iDroidPortType"] != "PortTypeBackTelephoto" {
+		t.Fatalf("telephoto port = %v", teleDevice["iDroidPortType"])
+	}
+	// The lens's own geometry, not the back camera's, and the back camera's presets at its rates.
+	multi := teleDevice["MultiStream"].(map[string]any)
+	formats := multi["FigCaptureStreamFormats"].(map[string]any)
+	format := formats["3088x2316"].(map[string]any)
+	if format["SensorWidth"] != uint64(3088) || format["SensorHeight"] != uint64(2316) {
+		t.Fatalf("telephoto format = %v", formats)
+	}
+	sessions := multi["AVCaptureSessionPresets"].(map[string]any)
+	if photo := sessions["Photo"].(map[string]any); photo["DeviceFormat"] != "3088x2316" {
+		t.Fatalf("telephoto photo preset = %v", photo)
+	}
+	if high, ok := sessions["High"].(map[string]any); !ok || high["DeviceFormat"] == nil {
+		t.Fatalf("the back camera's preset %q was not taken: %v", "High", sessions)
+	}
+	if teleDevice["stillImageNoiseReductionAndFusionScheme"] != uint64(0) {
+		t.Fatalf("telephoto kept the wide camera's fusion scheme")
+	}
+	// The inventory without it adds none.
+	out, err = configureCameraProfile(source, map[string]cameraLens{"Back Camera": wide, "Front Camera": wide})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var two struct{ AVCaptureDevices []map[string]any }
+	if _, err := plist.Unmarshal(out, &two); err != nil || len(two.AVCaptureDevices) != 2 {
+		t.Fatalf("without the telephoto lens: %d devices, error %v", len(two.AVCaptureDevices), err)
+	}
+	// And a profile whose back device is itself the telephoto keeps one device, not two.
+	var named []any
+	for _, name := range []string{"Back Camera", "Back Telephoto Camera", "Front Camera"} {
+		named = append(named, map[string]any{"uniqueName": name, "MultiStream": presets()})
+	}
+	source, err = plist.Marshal(map[string]any{"AVCaptureDevices": named}, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err = configureCameraProfile(source, lenses); err != nil {
+		t.Fatal(err)
+	}
+	var three struct{ AVCaptureDevices []map[string]any }
+	if _, err := plist.Unmarshal(out, &three); err != nil || len(three.AVCaptureDevices) != 3 {
+		t.Fatalf("an existing telephoto device was duplicated: %d devices, error %v", len(three.AVCaptureDevices), err)
+	}
+}
+
+func TestProfileLensNameTelephoto(t *testing.T) {
+	for name, want := range map[string]string{
+		"Back Telephoto Camera":  telephotoCamera,
+		"Back Super Telephoto":   telephotoCamera,
+		"Back Tele Camera":       telephotoCamera,
+		"Back Triple Camera":     "",
+		"Back Dual Wide Camera":  "",
+		"Front Telephoto Camera": "",
+	} {
+		if got := profileLensName(name); got != want {
+			t.Errorf("profileLensName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

@@ -49,8 +49,12 @@ final class CameraLink implements Closeable {
     private static final class Client {
         final LocalSocket socket;
         final boolean front;
-        /** The back camera at its widest zoom ratio, the guest's "Back Ultra Wide Camera". */
-        final boolean wide;
+        /**
+         * The guest's lens for this connection: {@link CameraLink#BACK},
+         * {@link CameraLink#ULTRA_WIDE_LENS}, {@link CameraLink#TELE}, or
+         * {@link CameraLink#FRONT}.
+         */
+        final int lens;
         /**
          * The connection's two ends, made once from its descriptor: a {@code FileInputStream} and
          * a {@code FileOutputStream} are this app's own code, while {@code LocalSocket}'s streams
@@ -62,12 +66,12 @@ final class CameraLink implements Closeable {
          */
         final OutputStream out;
         final java.io.FileDescriptor in;  // read through a stream of its own (readCapture)
-        Client(LocalSocket socket, OutputStream out, java.io.FileDescriptor in, boolean front, boolean wide) {
+        Client(LocalSocket socket, OutputStream out, java.io.FileDescriptor in, int lens) {
             this.socket = socket;
             this.out = out;
             this.in = in;
-            this.front = front;
-            this.wide = wide;
+            this.front = lens == FRONT;
+            this.lens = lens;
         }
 
         /** The whole frame, as the daemon's graph takes it: it reads a frame's bytes in order. */
@@ -92,6 +96,15 @@ final class CameraLink implements Closeable {
     private Float zoomRatio;
     /** The name the guest's ultrawide lens has in the capabilities and the D27 profile. */
     static final String ULTRA_WIDE = "Back Ultra Wide Camera";
+    /** The name the guest's telephoto lens has there. */
+    static final String TELEPHOTO = "Back Telephoto Camera";
+    /**
+     * The lenses the guest asks for, by the byte its open of the kernel's camera device sends
+     * (fwprep's iDroidStream): the back camera, the back camera at its widest zoom (the
+     * ultra wide lens where Camera2 reaches it, else the smallest zoom), and the back camera at
+     * its longest (the telephoto lens where Camera2 reaches it). 7 is the front camera.
+     */
+    static final int BACK = 5, ULTRA_WIDE_LENS = 6, FRONT = 7, TELE = 8;
     private boolean previewShot;
     private int copyRotation;
     /** What this connection has sent: frames and bytes, and when it last said so. */
@@ -139,11 +152,12 @@ final class CameraLink implements Closeable {
             // socket's; the 5 s a guest that never said which camera gets is the read's own.
             in = dup(socket.getFileDescriptor());
             int mode = readCapture(in, 5000);
-            if (mode != 5 && mode != 6 && mode != 7) return;
+            if (mode != BACK && mode != ULTRA_WIDE_LENS && mode != FRONT && mode != TELE) return;
             out = new java.io.FileOutputStream(socket.getFileDescriptor());  // not its JNI stream
-            client = new Client(socket, out, in, mode == 7, mode == 6);
+            client = new Client(socket, out, in, mode);
             frames = bytes = framesSaid = 0;
-            Log.i("iDroidCamera", "a capture link: mode " + mode + (mode == 7 ? " (front)" : mode == 6 ? " (ultrawide)" : " (back)"));
+            Log.i("iDroidCamera", "a capture link: mode " + mode + (mode == FRONT ? " (front)"
+                    : mode == ULTRA_WIDE_LENS ? " (ultrawide)" : mode == TELE ? " (telephoto)" : " (back)"));
             Client previous;
             synchronized (this) {
                 if (closed) return;
@@ -282,8 +296,17 @@ final class CameraLink implements Closeable {
                 if (!Integer.valueOf(facing).equals(info.get(CameraCharacteristics.LENS_FACING))) continue;
                 Size[] sizes = yuvSizes(info);
                 if (sizes == null || stillSize(activity, info, sizes) == null) continue;
-                Float zoom = client.wide ? widestZoom(info) : null;
-                if (client.wide && zoom == null) continue;
+                // The guest's lens is the back camera at a zoom: its widest where the ultra wide
+                // is asked for, its longest where the telephoto is. A camera that cannot reach
+                // it is not this lens — the next back camera may be.
+                Float zoom = null;
+                if (client.lens == ULTRA_WIDE_LENS) {
+                    zoom = widestZoom(info);
+                    if (zoom == null) continue;
+                } else if (client.lens == TELE) {
+                    zoom = longestZoom(manager, info);
+                    if (zoom == null) continue;
+                }
                 Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 int degrees = mount == null ? 0 : (mount + 270) % 360;
                 Integer rotation = scalerRotation(info, degrees);
@@ -311,6 +334,11 @@ final class CameraLink implements Closeable {
                 }, handler);
                 return;
             }
+            // Every back camera was tried and none reaches this lens: the guest asked for a lens
+            // this phone does not have (a telephoto Camera2 does not expose, an ultra wide whose
+            // ratio no camera reports), and its daemon says so where the guest asked.
+            Log.w("iDroidCamera", "no " + (client.lens == ULTRA_WIDE_LENS ? "ultra wide"
+                    : client.lens == TELE ? "telephoto" : client.front ? "front" : "back") + " camera to open");
         } catch (CameraAccessException | SecurityException e) {
             Log.w("iDroidCamera", "Cannot open requested camera", e);
         }
@@ -420,6 +448,33 @@ final class CameraLink implements Closeable {
         return range.getLower();
     }
 
+    /**
+     * The zoom ratio of the back camera whose longest focal length is the telephoto's: the
+     * physical camera behind a logical one with the highest CONTROL_ZOOM_RATIO it reaches, or
+     * null where Camera2 names no lens longer than the camera's own (a back camera that is not
+     * logical, or one whose physical cameras are all the same focal length).
+     *
+     * <p>The ratio comes from the focal lengths, not from the range: the range of a logical
+     * camera that fuses its lenses (an S24 Ultra reaches 10x, an iPhone-style triple 15x) is a
+     * digital zoom past the longest lens, and stopping at the range's end would photograph a
+     * crop of the wide sensor. 1.5x is the smallest ratio worth a lens of its own — below it
+     * the long lens overlaps the wide one, and the wide one's pixels are at least as good.
+     */
+    static Float longestZoom(CameraManager manager, CameraCharacteristics info) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
+        float[] own = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        float ownFocal = own != null && own.length > 0 ? own[0] : 0;
+        CameraCharacteristics longLens = ownFocal > 0 ? longestPhysical(manager, info) : null;
+        if (longLens == null) return null;
+        float[] f = longLens.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        if (f == null || f.length == 0) return null;
+        float ratio = f[0] / ownFocal;
+        if (ratio < 1.5f) return null;
+        android.util.Range<Float> range = info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        if (range != null && range.getUpper() != null && ratio > range.getUpper()) return null;
+        return ratio;
+    }
+
     static JSONObject capabilities(Context context) throws CameraAccessException, JSONException {
         return capabilities(context, false);
     }
@@ -479,6 +534,29 @@ final class CameraLink implements Closeable {
                 }
                 lenses.put(ULTRA_WIDE, wide);
             }
+            if (facing == CameraCharacteristics.LENS_FACING_BACK) {
+                Float tele = longestZoom(manager, info);
+                if (tele != null && !lenses.has(TELEPHOTO)) {
+                    // The back camera at its longest zoom, and the physical camera it switches to
+                    // there: the telephoto's own aperture, pixel size and focus where Camera2
+                    // names it, else left out rather than taken from the wide lens.
+                    JSONObject longLens = new JSONObject();
+                    longLens.put("width", still.getWidth()).put("height", still.getHeight());
+                    if (focal != null && focal.length > 0) longLens.put("FocalLength", focal[0] * tele);
+                    CameraCharacteristics longPhysical = longestPhysical(manager, info);
+                    if (longPhysical != null) {
+                        float[] tApertures = longPhysical.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
+                        SizeF tPhysical = longPhysical.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+                        Size tPixels = longPhysical.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+                        Float tFocus = longPhysical.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+                        if (tPhysical != null && tPixels != null && tPixels.getWidth() > 0)
+                            longLens.put("PixelSize", 1000.0 * tPhysical.getWidth() / tPixels.getWidth());
+                        if (tApertures != null && tApertures.length > 0) longLens.put("LensFNumber", tApertures[0]);
+                        if (tFocus != null) longLens.put("hasAutoFocus", tFocus > 0);
+                    }
+                    lenses.put(TELEPHOTO, longLens);
+                }
+            }
         }
         return lenses;
     }
@@ -489,23 +567,40 @@ final class CameraLink implements Closeable {
      * camera that is not logical, or no physical camera wider than the logical one).
      */
     private static CameraCharacteristics widestPhysical(CameraManager manager, CameraCharacteristics logical) {
+        return beyondPhysical(manager, logical, false);
+    }
+
+    /**
+     * The physical camera behind a logical one with the longest focal length, longer than the
+     * logical camera's own: its telephoto sensor. Null where Camera2 names none.
+     */
+    private static CameraCharacteristics longestPhysical(CameraManager manager, CameraCharacteristics logical) {
+        return beyondPhysical(manager, logical, true);
+    }
+
+    /**
+     * The physical camera behind a logical one, shorter or longer than the logical camera's own
+     * focal length (Camera2 lists the logical camera's, which is the wide lens's).
+     */
+    private static CameraCharacteristics beyondPhysical(CameraManager manager, CameraCharacteristics logical, boolean longer) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null;
         float[] own = logical.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-        float best = own != null && own.length > 0 ? own[0] : Float.MAX_VALUE;
-        CameraCharacteristics widest = null;
+        if (own == null || own.length == 0) return null;
+        float best = own[0];
+        CameraCharacteristics found = null;
         for (String id : logical.getPhysicalCameraIds()) {
             try {
                 CameraCharacteristics c = manager.getCameraCharacteristics(id);
                 float[] f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-                if (f != null && f.length > 0 && f[0] < best) {
+                if (f != null && f.length > 0 && (longer ? f[0] > best : f[0] < best)) {
                     best = f[0];
-                    widest = c;
+                    found = c;
                 }
             } catch (CameraAccessException | IllegalArgumentException e) {
                 // not readable: not this one
             }
         }
-        return widest;
+        return found;
     }
 
     private static Integer scalerRotation(CameraCharacteristics info, int degrees) {

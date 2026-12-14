@@ -23,32 +23,63 @@ const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/
 
 // The lens names the app's inventory uses, and what the guest provider makes of each: the stream
 // byte its open of the kernel's device sends the app (iDroidStream) and the Fig port type its
-// stream answers (iDroidPortType). "Back Ultra Wide Camera" is the back camera at its widest zoom
-// ratio (the app's CameraLink.widestZoom); its D27 device is the profile's ultra wide one.
-const ultraWideCamera = "Back Ultra Wide Camera"
+// stream answers (iDroidPortType). Both back lenses are the back camera at a zoom ratio (the app's
+// CameraLink.widestZoom and CameraLink.longestZoom): the ultra wide at its widest, the telephoto at
+// its longest. Their D27 devices are the profile's own where it has them.
+const (
+	backCamera      = "Back Camera"
+	ultraWideCamera = "Back Ultra Wide Camera"
+	telephotoCamera = "Back Telephoto Camera"
+	frontCamera     = "Front Camera"
+)
 
 var cameraLensKinds = map[string]struct {
 	stream int
 	port   string
 }{
-	"Back Camera":   {5, "PortTypeBack"},
+	backCamera:      {5, "PortTypeBack"},
 	ultraWideCamera: {6, "PortTypeBackSuperWide"},
-	"Front Camera":  {7, "PortTypeFront"},
+	telephotoCamera: {8, "PortTypeBackTelephoto"},
+	frontCamera:     {7, "PortTypeFront"},
 }
 
 // profileLensName is the inventory's name of the D27 profile device `unique`, or "" for none: the
-// wide lenses by their own names, and the ultra wide one by any name that says so.
+// wide lenses by their own names, and each back lens by any name that says so. A device named for
+// two lenses at once (a "Back Dual Wide Camera", a "Back Triple Camera") is a virtual one over the
+// others and is never a lens of its own.
 func profileLensName(unique string) string {
 	switch unique {
-	case "Back Camera", "Front Camera", ultraWideCamera:
+	case backCamera, frontCamera, ultraWideCamera, telephotoCamera:
 		return unique
 	}
 	folded := strings.ToLower(strings.ReplaceAll(unique, " ", ""))
-	if strings.HasPrefix(folded, "back") && (strings.Contains(folded, "ultrawide") || strings.Contains(folded, "superwide")) &&
-		!strings.Contains(folded, "dual") && !strings.Contains(folded, "triple") {
+	if !strings.HasPrefix(folded, "back") || strings.Contains(folded, "dual") || strings.Contains(folded, "triple") {
+		return ""
+	}
+	switch {
+	case strings.Contains(folded, "ultrawide"), strings.Contains(folded, "superwide"):
 		return ultraWideCamera
+	case strings.Contains(folded, "tele"):
+		return telephotoCamera
 	}
 	return ""
+}
+
+// A back lens the profile has no device of takes the back camera's: its keys and session presets,
+// which this lens's own formats then replace. (An S24 Ultra's firmware has an ultra wide device
+// without presets of its own; an iPhone 14's — the D27 profile — has no telephoto device at all.)
+func cloneBackDevice(back map[string]any, unique string) map[string]any {
+	clone := map[string]any{}
+	for key, value := range back {
+		clone[key] = value // the lens's own maps are replaced below
+	}
+	clone["uniqueName"] = unique
+	return clone
+}
+
+// A device the profile was given and cannot use is taken back out of it.
+func removeDevice(entries *[]map[string]any, at int) {
+	*entries = append((*entries)[:at], (*entries)[at+1:]...)
 }
 
 func cameraCmd(args []string) error {
@@ -115,19 +146,45 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		return nil, err
 	}
 	devices, _ := profile["AVCaptureDevices"].([]any)
-	var active []any
-	seen := map[string]bool{}
-	// The back camera's preset names, which the ultra wide device takes where it has none.
-	backPresets := map[string]any{}
+	// The profile's back camera, which its other back lenses are built from.
+	var backDevice map[string]any
 	for _, entry := range devices {
 		device, _ := entry.(map[string]any)
-		if unique, _ := device["uniqueName"].(string); unique == "Back Camera" {
-			multi, _ := device["MultiStream"].(map[string]any)
-			backPresets, _ = multi["AVCaptureSessionPresets"].(map[string]any)
+		if unique, _ := device["uniqueName"].(string); unique == backCamera {
+			backDevice = device
 		}
 	}
+	if backDevice == nil && len(lenses) > 0 {
+		return nil, fmt.Errorf("the D27 profile has no back camera")
+	}
+	var active []any
+	seen := map[string]bool{}
+	// The lenses the profile has no device of, by the name it takes there. The back camera's
+	// device is their starting point; each takes its own formats below.
+	added := map[string]map[string]any{}
+	var entries []map[string]any
 	for _, entry := range devices {
-		device, _ := entry.(map[string]any)
+		entries = append(entries, entry.(map[string]any))
+	}
+	for _, name := range []string{ultraWideCamera, telephotoCamera} {
+		if _, ok := lenses[name]; !ok {
+			continue
+		}
+		present := false
+		for _, device := range entries {
+			if unique, _ := device["uniqueName"].(string); unique != "" && profileLensName(unique) == name {
+				present = true
+			}
+		}
+		if !present {
+			device := cloneBackDevice(backDevice, name)
+			entries = append(entries, device)
+			added[name] = device
+			fmt.Fprintf(os.Stderr, "camera: the D27 profile has no %s; the back camera's device stands in\n", name)
+		}
+	}
+	for i := 0; i < len(entries); i++ {
+		device := entries[i]
 		unique, _ := device["uniqueName"].(string)
 		name := profileLensName(unique)
 		lens, ok := lenses[name]
@@ -137,18 +194,25 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		seen[name] = true
 		multi, _ := device["MultiStream"].(map[string]any)
 		presets, _ := multi["AVCaptureSessionPresets"].(map[string]any)
-		if len(presets) == 0 && name == ultraWideCamera {
-			// D27's ultra wide device has no presets of its own (an S24 Ultra's firmware): it
-			// takes the back camera's names, each set to this lens's own format below.
+		if len(presets) == 0 && (name == ultraWideCamera || name == telephotoCamera) {
+			// A device with no presets of its own (an S24 Ultra's ultra wide, and every lens the
+			// profile had no device of): the back camera's names, each set to this lens's own
+			// format and rates below.
+			backMulti, _ := backDevice["MultiStream"].(map[string]any)
+			backPresets, _ := backMulti["AVCaptureSessionPresets"].(map[string]any)
 			presets = map[string]any{}
 			for p := range backPresets {
 				presets[p] = map[string]any{}
 			}
 		}
 		if len(presets) == 0 {
-			if name == ultraWideCamera { // optional: only this lens is left out
+			if name == ultraWideCamera || name == telephotoCamera { // optional: only this lens is left out
 				fmt.Fprintf(os.Stderr, "camera: %s has no D27 session presets; left out\n", name)
 				delete(seen, name)
+				if device == added[name] {
+					removeDevice(&entries, i)
+					i--
+				}
 				continue
 			}
 			return nil, fmt.Errorf("%s has no D27 session presets", name)
@@ -192,13 +256,10 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		device["iDroidPortType"] = kind.port
 		active = append(active, device)
 	}
-	// The ultra wide lens is optional: a profile without its device keeps the other two.
-	want := len(lenses)
-	if _, wide := lenses[ultraWideCamera]; wide && !seen[ultraWideCamera] {
-		fmt.Fprintf(os.Stderr, "camera: the D27 profile has no ultra wide device; %s left out\n", ultraWideCamera)
-		want--
-	}
-	if len(active) == 0 || len(active) != want {
+	// The back camera and the front one are what the graph needs; a back lens it cannot be given
+	// (no device, no session presets, no geometry the stream takes) is left out of the profile
+	// alone, and the guest's graph then offers the lenses it has.
+	if !seen[backCamera] || !seen[frontCamera] {
 		return nil, fmt.Errorf("no matching D27 profile for the available lenses")
 	}
 	profile["AVCaptureDevices"] = active
