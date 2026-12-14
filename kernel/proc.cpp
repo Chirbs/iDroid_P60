@@ -446,9 +446,9 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
 // is gone, and libdispatch ends on a breakpoint of its own then, so that the log showed that crash
 // in place of the process's own end, or the parent was told of a signal for an exit. On XNU none
 // of them gets back to its program once exit() has begun.
-static std::atomic<int> g_ending{0};
+std::atomic<int> g_ending{0};
 
-void stay_if_ending() {
+void stay_if_ending_slow() {
   const int by = g_ending.load(std::memory_order_acquire);
   if (by == 0 || by == gettid()) return;
   while (true) pause();  // (until the host ends the process)
