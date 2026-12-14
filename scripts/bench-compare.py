@@ -100,6 +100,14 @@ def main():
     verdict = (f"slower by more than {a.limit:g}%: {', '.join(slower)}" if slower
                else f"nothing slower by more than {a.limit:g}%")
     print(f"{a.rounds} runs of each; {verdict}")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # The run's page shows the step's log only while it is there to download (which has
+        # not always been), and an annotation is a line of it that it keeps: the rows, and the
+        # verdict as the error that failed the step.
+        for r in cells:
+            print(f"::notice title=bench::{'  '.join(c.strip() for c in r if c.strip()).rstrip()}")
+        if slower:
+            print(f"::error title=bench::slower by more than {a.limit:g}%: {', '.join(slower)}")
     if a.summary:
         with open(a.summary, "a") as f:
             f.write("### ikernel: basic operations, base against head\n\n")

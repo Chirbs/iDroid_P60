@@ -379,13 +379,5 @@ jobs:
         run: |
           # No base where the base did not build (the build job says so).
           [ -e build/android/ikernel-base ] || { echo "no ikernel of the base: nothing to compare"; exit 0; }
-          # The table and the verdict as annotations, too: the log is not always to be had
-          # from the run's page, and which operation is slower is what says what moved.
-          status=0
           scripts/bench-compare.py --summary "$GITHUB_STEP_SUMMARY" "$IDROID_LOCAL_DIR/root" \
-            build/android/ikernel-base build/android/ikernel 2>&1 | tee bench.log || status=$?
-          if [ "$status" -ne 0 ]; then
-            say() { while IFS= read -r line; do echo "::error title=bench::$line"; done; }
-            { head -30 bench.log; echo "…"; grep -E 'slower|bench-compare' bench.log | tail -5; } | say
-          fi
-          exit "$status"
+            build/android/ikernel-base build/android/ikernel
