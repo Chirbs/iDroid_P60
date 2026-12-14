@@ -137,7 +137,7 @@ final class CameraLink implements Closeable {
             // Both ends are this app's own streams over the connection's descriptor — never
             // LocalSocket's, whose streams are JNI (see Client). The peer's credentials are the
             // socket's; the 5 s a guest that never said which camera gets is the read's own.
-            in = android.system.Os.dup(socket.getFileDescriptor());
+            in = dup(socket.getFileDescriptor());
             int mode = readCapture(in, 5000);
             if (mode != 5 && mode != 6 && mode != 7) return;
             out = new java.io.FileOutputStream(socket.getFileDescriptor());  // not its JNI stream
@@ -175,7 +175,7 @@ final class CameraLink implements Closeable {
             // an exception class is no reason to end the app either.
             if (!closed) Log.w("iDroidCamera", "Capture connection ended", e);
         } finally {
-            if (in != null) try { android.system.Os.close(in); } catch (RuntimeException ignored) { }
+            closeQuietly(in)
             if (client != null) {
                 Client finishing = client;
                 boolean wasCurrent;
@@ -210,19 +210,19 @@ final class CameraLink implements Closeable {
     private static int readCapture(java.io.FileDescriptor fd, int soTimeout) {
         java.io.FileDescriptor open = null;
         try {
-            open = android.system.Os.dup(fd);  // (so that each read has its own; closed below)
+            open = dup(fd);  // (so that each read has its own; closed below)
             if (soTimeout > 0) setReceiveTimeout(open, soTimeout);
             try (java.io.FileInputStream in = new java.io.FileInputStream(open)) {
                 open = null;
                 int b = in.read();
                 return b < 0 ? 0 : b;
             }
-        } catch (IOException | android.system.ErrnoException | RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             // Closed under us (the link released, the guest gone), or nothing came: the
             // connection ends here, which is what the caller does with 0.
             return 0;
         } finally {
-            if (open != null) try { android.system.Os.close(open); } catch (RuntimeException ignored) { }
+            closeQuietly(open);
         }
     }
 
@@ -232,10 +232,34 @@ final class CameraLink implements Closeable {
      * `timeval`, which the platform's own call writes from a count of milliseconds (its
      * constructor is not the app's to use).
      */
-    private static void setReceiveTimeout(java.io.FileDescriptor fd, int ms) {
-        android.system.Os.setsockoptTimeval(fd, android.system.OsConstants.SOL_SOCKET,
-                android.system.OsConstants.SO_RCVTIMEO,
-                android.system.StructTimeval.fromMillis(ms));
+    private static void setReceiveTimeout(java.io.FileDescriptor fd, int ms) throws IOException {
+        try {
+            android.system.Os.setsockoptTimeval(fd, android.system.OsConstants.SOL_SOCKET,
+                    android.system.OsConstants.SO_RCVTIMEO,
+                    android.system.StructTimeval.fromMillis(ms));
+        } catch (android.system.ErrnoException e) {
+            // The read then waits as long as the guest takes, which is the same read without a
+            // timeout: the connection ends when the guest's end does.
+            throw new IOException("SO_RCVTIMEO: " + e, e);
+        }
+    }
+
+    /** A duplicate of a descriptor, its failure as the connection's (the platform's is checked). */
+    private static java.io.FileDescriptor dup(java.io.FileDescriptor fd) throws IOException {
+        try {
+            return android.system.Os.dup(fd);
+        } catch (android.system.ErrnoException e) {
+            throw new IOException("dup: " + e, e);
+        }
+    }
+
+    /** Closes a descriptor, whatever the platform's call makes of it: the connection is over. */
+    private static void closeQuietly(java.io.FileDescriptor fd) {
+        if (fd == null) return;
+        try {
+            android.system.Os.close(fd);
+        } catch (android.system.ErrnoException | RuntimeException ignored) {
+        }
     }
 
     void permissionResult(boolean allowed) {
@@ -515,7 +539,7 @@ final class CameraLink implements Closeable {
                 stillReader = makeReader(client, still, 1);
             try { configureSession(client); }
             catch (IllegalArgumentException e) { retryPreviewOnly(client); }
-        } catch (IOException | CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Preview configuration failed", e);
             disconnect(client);
         }
