@@ -34,10 +34,10 @@ layout 3 codes to 4 bytes, and the unpacked and converted ones are unchanged.
  5 files changed, 101 insertions(+), 3 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 012f66fa7447d233dd64c376317be9bf3a60f136..3b698698f7f6b68402fd8afb739283cc8ed13fbb 100644
+index a1dd937c8d07b147d78bde4fb2559f16deff1316..04a17cf29a5d471e5c064a9f6480f070949f5fbb 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -8660,7 +8660,9 @@ impl Buffer {
+@@ -8658,7 +8658,9 @@ impl Buffer {
          // planes at store ([`renders_planes`]). For other formats a descriptor declaring those
          // usages beside `ShaderRead` drops them. Photos on iOS 26.1 asks for `RGB8_420_2P` with
          // all three usages and only samples it (tiann/iDroid#193); the camera's capture asks for
@@ -48,7 +48,7 @@ index 012f66fa7447d233dd64c376317be9bf3a60f136..3b698698f7f6b68402fd8afb739283cc
          let renders = renders_planes(pf);
          let dropped_bits = match renders {
              true => TextureUsage::SHADER_WRITE,
-@@ -8702,9 +8704,17 @@ impl Buffer {
+@@ -8700,9 +8702,17 @@ impl Buffer {
              true => TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET,
              false => TextureUsage::SHADER_READ,
          };
@@ -67,7 +67,7 @@ index 012f66fa7447d233dd64c376317be9bf3a60f136..3b698698f7f6b68402fd8afb739283cc
              height: d.height.div_ceil(1 + u32::from(halved[1])),
              usage: plane_usage,
              ..d
-@@ -8712,6 +8722,7 @@ impl Buffer {
+@@ -8710,6 +8720,7 @@ impl Buffer {
          let chroma = self.texture_over(&chroma, Reach::Views, planes[1], Unplaced::Copy, None)?;
          let luma = TextureDescriptor {
              pixel_format: luma,
