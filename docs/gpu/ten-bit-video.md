@@ -151,3 +151,36 @@ pass: it clones the pinned commits, applies the whole series, checks that the pa
 as `scripts/gpu-sources.sh save` would write them, and runs `cargo check --tests` on every commit
 of the series. A step that does not compile there is not ready, and this sandbox has no Rust
 toolchain of its own — by choice: the workflow is the compiler.
+
+## The stop that hangs (cameracaptured, SIGTRAP)
+
+Seen on the fork build `0.6-188`, four times in one session, each time the camera graph was
+stopped — leaving Video, leaving Photo, and on the way out:
+
+```
+ikernel: guest breakpoint (brk) (/usr/libexec/cameracaptured pid N): signal 5 code 1
+  x16 "StopTime"  x17 "Back Cam"  x12-x18 "Back Camera"
+  CMCapture's message: Timed out stopping in the camera capture graph (possible hang in Back Camera)
+ikernel: guest process ends on signal 5
+```
+
+The message is the daemon's own timeout, not a fault of ours at the trap site; the guest then
+keeps drawing the blurred placeholder it drew while the camera was being set up. The builds
+before it (`ikernel.txt`, `ikernel-2.txt`, `ikernel-3.txt`) have the same camera crashes but no
+`Timed out stopping` at all, which is what pointed at the change between them.
+
+The cause is in `guest/camera/provider.m`, `stop_stream`. It used to shut both halves of the
+capture socket down; it was narrowed to `SHUT_WR` (so the app reads the end of a capture as an
+end, not a reset), which leaves the **read** half open. `pump()` reads that same socket through
+the descriptor `start_stream` handed it, so it stayed in `read_all()` with nothing to arrive,
+while `stop_stream` waited for it — and CMCapture's wait for the capture graph ran out first.
+
+The fix, in the same file: after the drain, `shutdown(fd, SHUT_RD)` as well, and the wait for the
+pump bounded by `kPumpStopMs` (the frame in flight, not forever). If a stop is still slow after
+this, the next log's `camera-provider stopped after N frames` and the absence of the timeout line
+tell it apart from a second cause.
+
+The GPU refusals in `gpu-host.log` (`StyleEngine::Apply`,
+`H13FastPostDemosaicProc::postDemosaicProcStage_dotFix`, `rwppCornerResponseShort`) are real and
+still open — see the steps above — but they are not this trap: they fail while a still is being
+processed, and this one happens on the way *out* of the graph.
