@@ -18,6 +18,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.Choreographer;
 import android.view.Display;
 import android.view.Gravity;
@@ -88,13 +89,36 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      */
     private boolean hot;          // Android's thermal status is SEVERE or worse
     private boolean cooledRate;   // the rate in force is the cooled one
+    /** When the guest's own beat last ran no faster than a cooled panel could show (0: never). */
+    private volatile long guestAhead;
     private final android.os.PowerManager.OnThermalStatusChangedListener heatListener = status -> {
-        hot = status >= android.os.PowerManager.THERMAL_STATUS_SEVERE;
-        if (hot != cooledRate) {
+        boolean severe = status >= android.os.PowerManager.THERMAL_STATUS_SEVERE;
+        // A phone that is hot with the guest drawing fewer frames than a halved panel could show
+        // is not one that needs half the panel: the heat is not this window's frames, and the
+        // whole rate is asked for.
+        boolean was = cooledRate;
+        hot = severe && !guestBehind();
+        if (hot != was) {
             cooledRate = hot;
+            // Said, once per crossing: a log that shows a phone hot and the frames on time says
+            // the half rate was not needed, and one where the frames droop says it was.
+            Log.i("iDroidDisplay", "thermal " + status + (hot ? ": the panel's rate is halved"
+                    : severe ? ": the frames are not the heat, the whole rate stays"
+                    : ": the panel's rate is back"));
             applyRate(effectiveHz(saverOn));
         }
     };
+
+    /**
+     * Whether the guest's own beat is at or below what a halved panel could show: heard in the
+     * last ten seconds, the guest drawing no more frames than that. A guest that stopped drawing
+     * altogether is not this: nothing says then that its frames are the heat.
+     */
+    private boolean guestBehind() {
+        return guestAhead != 0 && requestedHz > 0
+                && android.os.SystemClock.elapsedRealtime() - guestAhead < 10000;
+    }
+
     private final float defaultAspect;
     /**
      * A watch: its panel is small, as a watch's is, with round corners, in a case (WatchCase).
@@ -257,8 +281,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             android.os.PowerManager pm = getContext().getSystemService(android.os.PowerManager.class);
             if (pm != null) {
+                // A window opened on a phone that is already hot waits for the guest's first
+                // beat (onRefreshRate) to say whether its frames are what the heat is: only
+                // then is the rate halved.
                 hot = pm.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_SEVERE;
-                cooledRate = hot;
+                cooledRate = false;
+                if (hot) Log.i("iDroidDisplay", "thermal " + pm.getCurrentThermalStatus()
+                        + " at start: the guest's beat decides on the half rate");
                 pm.addThermalStatusListener(getContext().getMainExecutor(), heatListener);
             }
         }
@@ -999,6 +1028,20 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         // Heard again at each panel power change: never back below the most this
         // guest has reported (clearFailure resets it between boots).
         if (hz > requestedHz) requestedHz = hz;
+        // The guest's own beat, against the cooled one: a guest that is still drawing faster
+        // than half a panel shows is the one that half is for (heatListener); one that is not
+        // is a phone hot for some other reason, and its panel keeps the whole rate.
+        if (hz > 0 && hz <= cooledHz()) {
+            guestAhead = android.os.SystemClock.elapsedRealtime();
+            // Heard while the panel is halved: the guest has since come down to what half a
+            // panel shows, and the half is no longer the frames' — the whole rate is asked
+            // for again, and said so.
+            if (cooledRate) {
+                hot = cooledRate = false;
+                Log.i("iDroidDisplay", "the guest's beat is " + hz + " Hz, below the cooled rate: "
+                        + "the panel's rate is back");
+            }
+        }
         applyRateNow();
     }
 
@@ -1022,6 +1065,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             hz = hz > 0 ? Math.min(allowed, hz) : allowed;
         }
         if (hot && hz > 0) hz = Math.max(30, hz / 2);
+        return hz;
+    }
+
+    /** The rate a halved panel is asked for: what a guest drawing faster than it makes hot. */
+    private int cooledHz() {
+        int hz = requestedHz;
+        if (hz > 0) hz = Math.max(30, hz / 2);
         return hz;
     }
 

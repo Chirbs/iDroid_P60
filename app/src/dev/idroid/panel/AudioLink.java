@@ -86,13 +86,20 @@ final class AudioLink {
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build();
                 track.play();
-                Log.i(TAG, "playing " + rate + " Hz, " + channels + " channels, 16 bits");
-                byte[] samples = new byte[tenth / 10];  // 10 ms
+                // The track's own clock, not only the stream's: a device whose output is not
+                // this rate resamples, and a track running faster than the samples come in is
+                // one of the two ways sound carries nothing under a healthy link.
+                Log.i(TAG, "playing " + rate + " Hz, " + channels + " channels, 16 bits; track "
+                        + track.getSampleRate() + " Hz, buffer " + track.getBufferSizeInFrames() + " frames");
+                // 20 ms of samples a wake, not 10: the track holds 80 ms ahead, so twice the
+                // chunk still leaves it fed, and this thread wakes half as often to do it (with
+                // one write of the same bytes, not two).
+                byte[] samples = new byte[tenth / 5];
                 final int target = rate * 8 / 100;      // frames the track should have ahead: 80 ms
                 byte[] cushion = new byte[target * frame];  // that much silence
                 float level = 0;                        // frames it has, averaged over half a second
                 int written = 0;                        // frames given to it (wraps, as its position does)
-                int playing = rate;                     // the rate it plays at
+                int playing = track.getSampleRate();    // the rate it plays at
                 // What went wrong with it, once in five seconds and only where something did:
                 // a track that keeps running dry (samples late or never), and one that is far
                 // behind (its sound dropped). A link that plays and says nothing more is the
@@ -148,7 +155,7 @@ final class AudioLink {
                     if (at - since >= 5000) {
                         Log.i(TAG, "in " + (at - since) / 1000 + " s: " + framesIn + " frames in, "
                                 + dry + " dry, " + skips + " skipped behind, peak " + peak
-                                + " of " + Short.MAX_VALUE);
+                                + " of " + Short.MAX_VALUE + ", playing at " + playing + " Hz");
                         since = at;
                         framesIn = dry = skips = 0;
                         peak = 0;

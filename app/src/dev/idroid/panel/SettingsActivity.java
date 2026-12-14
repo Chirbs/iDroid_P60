@@ -508,23 +508,26 @@ public final class SettingsActivity extends Activity {
         }
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {
-            java.io.File zip = null;
+            java.io.File zip = null, txt = null;
             String error = null;
             try {
-                zip = LogShare.collect(app);
+                zip = LogShare.collect(app, false);
+                txt = LogShare.collect(app, true);  // the same logs, named for a report
             } catch (IOException | RuntimeException e) {
                 error = String.valueOf(e.getMessage());
             }
-            final java.io.File z = zip;
+            final java.io.File z = zip, t = txt;
             final String err = error;
             runOnUiThread(() -> {
                 collecting = false;
                 if (isFinishing() || isDestroyed()) return;
                 if (logsDetail != null) {
-                    logsDetail.setText(z != null ? getString(R.string.settings_logs_detail) : getString(R.string.logs_failed, err));
-                    logsDetail.setTextColor(z != null ? GREY : RED);
+                    logsDetail.setText(z != null && t != null ? getString(R.string.settings_logs_detail)
+                            : getString(R.string.logs_failed, err));
+                    logsDetail.setTextColor(z != null && t != null ? GREY : RED);
                 }
-                if (z != null) LogShare.share(this, z);
+                if (z != null && t != null) LogShare.share(this, z, t);
+                else if (z != null) LogShare.share(this, z);
             });
         }, "logs").start();
     }

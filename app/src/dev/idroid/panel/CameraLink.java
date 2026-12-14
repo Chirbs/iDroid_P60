@@ -51,10 +51,29 @@ final class CameraLink implements Closeable {
         final boolean front;
         /** The back camera at its widest zoom ratio, the guest's "Back Ultra Wide Camera". */
         final boolean wide;
-        Client(LocalSocket socket, boolean front, boolean wide) {
+        /**
+         * The connection's two ends, made once from its descriptor: a {@code FileInputStream} and
+         * a {@code FileOutputStream} are this app's own code, while {@code LocalSocket}'s streams
+         * are JNI calls of the framework ({@code LocalSocketImpl.read_native} /
+         * {@code write_native}). An exception across that boundary — a guest that went away, its
+         * end reset — does not arrive as an exception: the app is debuggable (for {@code run-as}),
+         * so ART runs it under CheckJNI, which aborts the whole process instead. That was the
+         * camera's crash, and why no catch of ours ever saw it.
+         */
+        final OutputStream out;
+        final java.io.FileDescriptor in;  // read through a stream of its own (readCapture)
+        Client(LocalSocket socket, OutputStream out, java.io.FileDescriptor in, boolean front, boolean wide) {
             this.socket = socket;
+            this.out = out;
+            this.in = in;
             this.front = front;
             this.wide = wide;
+        }
+
+        /** The whole frame, as the daemon's graph takes it: it reads a frame's bytes in order. */
+        void write(byte[] frame) throws IOException {
+            out.write(frame);
+            out.flush();
         }
     }
 
@@ -75,6 +94,10 @@ final class CameraLink implements Closeable {
     static final String ULTRA_WIDE = "Back Ultra Wide Camera";
     private boolean previewShot;
     private int copyRotation;
+    /** What this connection has sent: frames and bytes, and when it last said so. */
+    private volatile long frames, bytes, framesSaid;
+    /** When the camera last delivered a frame to a reader (0 before the first). */
+    private volatile long stillsSaid;
 
     CameraLink(Activity activity) throws IOException {
         this.activity = activity;
@@ -107,20 +130,27 @@ final class CameraLink implements Closeable {
 
     private void handleClient(LocalSocket peer) {
         Client client = null;
+        java.io.FileDescriptor in = null;
+        OutputStream out = null;
         try (LocalSocket socket = peer) {
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
-            socket.setSoTimeout(5000);
-            int mode = readCapture(socket);
+            // Both ends are this app's own streams over the connection's descriptor — never
+            // LocalSocket's, whose streams are JNI (see Client). The peer's credentials are the
+            // socket's; the 5 s a guest that never said which camera gets is the read's own.
+            in = android.system.Os.dup(socket.getFileDescriptor());
+            int mode = readCapture(in, 5000);
             if (mode != 5 && mode != 6 && mode != 7) return;
-            socket.setSoTimeout(0);
-            client = new Client(socket, mode == 7, mode == 6);
+            out = new java.io.FileOutputStream(socket.getFileDescriptor());  // not its JNI stream
+            client = new Client(socket, out, in, mode == 7, mode == 6);
+            frames = bytes = framesSaid = 0;
+            Log.i("iDroidCamera", "a capture link: mode " + mode + (mode == 7 ? " (front)" : mode == 6 ? " (ultrawide)" : " (back)"));
             Client previous;
             synchronized (this) {
                 if (closed) return;
                 previous = current;
                 current = client;
             }
-            if (previous != null) disconnect(previous.socket);
+            if (previous != null) disconnect(previous);
             Client active = client;
             activity.runOnUiThread(() -> {
                 if (closed || current != active) return;
@@ -133,15 +163,19 @@ final class CameraLink implements Closeable {
             // guest's process gone, its device closed under a burst) and for a read that an
             // exception class of its own ended. A guest that leaves the camera ends this
             // connection and nothing else — an exception is no reason to end the app.
-            while (readCapture(socket) == 1)
+            while (readCapture(in) == 1)
                 handler.post(() -> captureStill(active));
+            if (!closed) Log.i("iDroidCamera", "the guest ended the capture (" + frames + " frames, "
+                    + bytes + " bytes sent)");
         } catch (IOException e) {
-            if (!closed) Log.w("iDroidCamera", "Capture connection closed", e);
+            if (!closed) Log.w("iDroidCamera", "Capture connection closed (" + frames + " frames, "
+                    + bytes + " bytes sent)", e);
         } catch (RuntimeException e) {
             // A socket closed under a read (the guest's process ended, this link's release):
             // an exception class is no reason to end the app either.
             if (!closed) Log.w("iDroidCamera", "Capture connection ended", e);
         } finally {
+            if (in != null) try { android.system.Os.close(in); } catch (RuntimeException ignored) { }
             if (client != null) {
                 Client finishing = client;
                 boolean wasCurrent;
@@ -166,26 +200,51 @@ final class CameraLink implements Closeable {
      * died with iOS. A plain FileInputStream's read is this app's own code all the way down.
      *
      * <p>The descriptor is duplicated first: closing one of two copies of a socket is not the
-     * socket's close, so the client's own sockets still write frames while this one waits.
+     * socket's close, so the client's own frames still go out while this one waits.
      */
-    private static int readCapture(LocalSocket socket) {
+    private static int readCapture(java.io.FileDescriptor fd) {
+        return readCapture(fd, 0);
+    }
+
+    /** One byte, waiting at most `soTimeout` ms (0: as long as the guest takes). */
+    private static int readCapture(java.io.FileDescriptor fd, int soTimeout) {
+        java.io.FileDescriptor open = null;
         try {
-            java.io.FileDescriptor fd = android.system.Os.dup(socket.getFileDescriptor());
-            try (java.io.FileInputStream in = new java.io.FileInputStream(fd)) {  // closes fd
+            open = android.system.Os.dup(fd);  // (so that each read has its own; closed below)
+            if (soTimeout > 0) setReceiveTimeout(open, soTimeout);
+            try (java.io.FileInputStream in = new java.io.FileInputStream(open)) {
+                open = null;
                 int b = in.read();
                 return b < 0 ? 0 : b;
             }
         } catch (IOException | android.system.ErrnoException | RuntimeException e) {
-            // Closed under us (the link released, the guest gone): the connection ends here.
+            // Closed under us (the link released, the guest gone), or nothing came: the
+            // connection ends here, which is what the caller does with 0.
             return 0;
+        } finally {
+            if (open != null) try { android.system.Os.close(open); } catch (RuntimeException ignored) { }
         }
     }
+
+    /**
+     * SO_RCVTIMEO on a descriptor, a read that waits no longer than that (the socket's own
+     * setSoTimeout is not this app's to call): the option is this platform's {@code timeval},
+     * two longs of its own word order, so it is written the same way anything else here is.
+     */
+    private static void setReceiveTimeout(java.io.FileDescriptor fd, int ms) {
+        java.nio.ByteBuffer t = java.nio.ByteBuffer.allocate(Long.BYTES * 2)
+                .order(java.nio.ByteOrder.nativeOrder());
+        t.putLong(ms / 1000).putLong((ms % 1000) * 1000L);
+        android.system.Os.setsockopt(fd, android.system.OsConstants.SOL_SOCKET,
+                android.system.OsConstants.SO_RCVTIMEO, t.array());
+    }
+
 
     void permissionResult(boolean allowed) {
         Client client = current;
         if (client == null) return;
         if (allowed) handler.post(() -> open(client));
-        else disconnect(client.socket);
+        else disconnect(client);
     }
 
     private void open(Client client) {
@@ -193,7 +252,7 @@ final class CameraLink implements Closeable {
         releaseCamera();
         activeClient = client;
         CameraManager manager = activity.getSystemService(CameraManager.class);
-        if (manager == null) { disconnect(client.socket); return; }
+        if (manager == null) { disconnect(client); return; }
         try {
             int facing = client.front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
             for (String id : manager.getCameraIdList()) {
@@ -220,12 +279,12 @@ final class CameraLink implements Closeable {
                     @Override public void onDisconnected(CameraDevice device) {
                         if (camera == device) releaseCamera();
                         else device.close();
-                        disconnect(client.socket);
+                        disconnect(client);
                     }
                     @Override public void onError(CameraDevice device, int error) {
                         if (camera == device) releaseCamera();
                         else device.close();
-                        disconnect(client.socket);
+                        disconnect(client);
                     }
                 }, handler);
                 return;
@@ -233,7 +292,7 @@ final class CameraLink implements Closeable {
         } catch (CameraAccessException | SecurityException e) {
             Log.w("iDroidCamera", "Cannot open requested camera", e);
         }
-        disconnect(client.socket);
+        disconnect(client);
     }
 
     private static Size[] yuvSizes(CameraCharacteristics info) {
@@ -449,19 +508,18 @@ final class CameraLink implements Closeable {
 
     private void startPreview(Client client, Size[] sizes, CameraCharacteristics info) {
         try {
-            OutputStream out = client.socket.getOutputStream();
             Size still = stillSize(activity, info, sizes);
             Size preview = previewSize(activity, sizes);
             if (preview == null) preview = still;
             previewShot = false;
-            reader = makeReader(client, out, preview, 0);
+            reader = makeReader(client, preview, 0);
             if (!still.equals(preview))
-                stillReader = makeReader(client, out, still, 1);
+                stillReader = makeReader(client, still, 1);
             try { configureSession(client); }
             catch (IllegalArgumentException e) { retryPreviewOnly(client); }
         } catch (IOException | CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Preview configuration failed", e);
-            disconnect(client.socket);
+            disconnect(client);
         }
     }
 
@@ -480,30 +538,32 @@ final class CameraLink implements Closeable {
                     ByteBuffer dimensions = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
                     for (ImageReader src : new ImageReader[]{reader, still})
                         dimensions.putInt(swap ? src.getHeight() : src.getWidth()).putInt(swap ? src.getWidth() : src.getHeight());
-                    client.socket.getOutputStream().write(dimensions.array());
+                    client.write(dimensions.array());
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
                           reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation);
                     configured.setRepeatingRequest(preview, null, handler);
-                } catch (IOException | CameraAccessException | IllegalStateException e) { disconnect(client.socket); }
+                } catch (IOException | CameraAccessException | IllegalStateException e) { disconnect(client); }
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
                 if (current != client || closed) return;
                 try { retryPreviewOnly(client); }
-                catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) { disconnect(client.socket); }
+                catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) { disconnect(client); }
             }
         }, handler);
     }
 
     private void retryPreviewOnly(Client client) throws CameraAccessException {
-        if (stillReader == null) { disconnect(client.socket); return; }
+        if (stillReader == null) { disconnect(client); return; }
         stillReader.close();
         stillReader = null;
         configureSession(client);
     }
 
-    private ImageReader makeReader(Client client, OutputStream out, Size size, int tag) {
+    private ImageReader makeReader(Client client, Size size, int tag) {
         int width = size.getWidth(), height = size.getHeight(), rotation = copyRotation;
         int payload = 1 + Long.BYTES;
+        // The guest reads a frame of exactly this size: a byte of slack here would put the
+        // next header inside the previous frame.
         byte[] frame = new byte[payload + width * height * 3 / 2];
         CameraYuv yuv = new CameraYuv(width, height, rotation);
         frame[0] = (byte) tag;
@@ -521,6 +581,7 @@ final class CameraLink implements Closeable {
                 try (Image image = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage()) {
                     // Always drain preview buffers, even while the guest is busy consuming the last frame.
                     if (image == null || sending) return;
+                    stillsSaid = android.os.SystemClock.elapsedRealtime();
                     header.putLong(1, image.getTimestamp());
                     Image.Plane[] planes = image.getPlanes();
                     Image.Plane y = planes[0], u = planes[1], v = planes[2];
@@ -533,10 +594,28 @@ final class CameraLink implements Closeable {
                         previewShot = false;
                     }
                 }
+                // The frame as it is now: the buffer is the next camera buffer's again as soon as
+                // this returns, and the write happens on another thread (a frame of a preview
+                // that went to another size or camera would go out wrong, or past its end).
+                byte[] sendingFrame = frame.clone();
                 sending = true;
                 sender.post(() -> {
-                    try { out.write(frame); }
-                    catch (IOException e) { disconnect(client.socket); }
+                    try {
+                        client.write(sendingFrame);
+                        ++frames;
+                        bytes += sendingFrame.length;
+                        long at = android.os.SystemClock.elapsedRealtime();
+                        if (at - framesSaid >= 5000) {
+                            // Said every five seconds while frames go out: a capture that is
+                            // "recording" with this quiet has the guest not asking for them.
+                            Log.i("iDroidCamera", frames + " frames, " + (bytes >> 10) + " KiB sent"
+                                    + (tag == 1 ? " (a still)" : ""));
+                            framesSaid = at;
+                        }
+                    } catch (IOException e) {
+                        if (!closed) Log.w("iDroidCamera", "the guest's end of the capture is gone: " + e);
+                        disconnect(client);
+                    }
                     handler.post(() -> {
                         sending = false;
                         if (tag == 1) onImageAvailable(source);
@@ -549,16 +628,26 @@ final class CameraLink implements Closeable {
 
     private void captureStill(Client client) {
         if (current != client || session == null) return;
+        if (stillsSaid != 0 && android.os.SystemClock.elapsedRealtime() - stillsSaid > 2000 && !closed)
+            Log.w("iDroidCamera", "the record button came with no preview frames for "
+                    + ((android.os.SystemClock.elapsedRealtime() - stillsSaid) / 1000)
+                    + " s: the camera stopped, not the still");
         if (stillReader == null) { previewShot = true; return; }
         try {
             CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface());
             session.capture(shot, new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req,
                                                       CaptureFailure failure) {
-                    disconnect(client.socket);
+                    Log.w("iDroidCamera", "the still was not captured (" + failure.getReason() + ")"
+                            + (failure.wasImageCaptured() ? ", its frame went out" : "") + "; the preview goes on");
                 }
             }, handler);
-        } catch (CameraAccessException | IllegalStateException e) { disconnect(client.socket); }
+        } catch (CameraAccessException | IllegalStateException e) {
+            // A still the device answered with an error is the guest's button, not the end of
+            // the preview: the session is still there for the frames after it.
+            Log.w("iDroidCamera", "the still was refused (" + e + "); the preview goes on");
+            if (!closed) Log.i("iDroidCamera", frames + " frames, " + (bytes >> 10) + " KiB sent so far");
+        }
     }
 
     private void releaseCameraIf(Client owner) {
@@ -573,6 +662,17 @@ final class CameraLink implements Closeable {
         if (stillReader != null) { stillReader.close(); stillReader = null; }
     }
 
+    /**
+     * Ends a connection from this side: the guest's read of the capture comes back an end, and
+     * its writes are refused (which its daemon sees as the camera gone). The stream is closed
+     * first — closing it is this app's own code — so no queued frame is left to fail through a
+     * JNI write after the connection is gone.
+     */
+    private static void disconnect(Client client) {
+        try { client.out.close(); } catch (IOException ignored) {}
+        disconnect(client.socket);
+    }
+
     private static void disconnect(LocalSocket peer) {
         try { peer.shutdownInput(); } catch (IOException ignored) {}
         try { peer.shutdownOutput(); } catch (IOException ignored) {}
@@ -585,7 +685,7 @@ final class CameraLink implements Closeable {
             peer = current;
             current = null;
         }
-        if (peer != null) disconnect(peer.socket);
+        if (peer != null) disconnect(peer);
         try { listener.close(); } catch (IOException ignored) {}
         try { bound.close(); } catch (IOException ignored) {}
         path.delete();
