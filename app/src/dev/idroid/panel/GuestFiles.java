@@ -79,6 +79,9 @@ final class GuestFiles {
                 file.failWrite(out);
                 throw e;
             }
+            // What the phone's Camera2 named, in the log and in the report: which lenses the
+            // profile is prepared for, and the numbers each was given.
+            android.util.Log.i("iDroidCamera", "lenses: " + lenses);
             if (lenses.length() == 0) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),

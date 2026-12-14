@@ -29,7 +29,10 @@ import java.util.zip.ZipOutputStream;
 final class LogShare {
     private static final long LOG_TAIL = 16L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
     private static final int CRASH_REPORTS = 30;
-    private static final String[] LOGS = {"ikernel.log", "gpu-host.log", "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log"};
+    private static final String[] LOGS = {"ikernel.log", "gpu-host.log", "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log",
+            // The camera's own two: what the phone's Camera2 named as lenses, and what fwprep
+            // made of them (the D27 profile's devices, in its log).
+            "camera-capabilities.json", "fwprep-camera.log"};
     /**
      * The same logs as .txt, in an archive of their own: a chat, a mail client or a bug form
      * takes a .txt far more readily than a .log (a phone's file picker greys it out, and a

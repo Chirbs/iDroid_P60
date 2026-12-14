@@ -434,7 +434,7 @@ typedef void (^FrameHandler)(CVPixelBufferRef, CMTime);
 // the daemon on a breakpoint. A stop that waits here without a bound is that trap, so this
 // waits a bounded while: the pump's read is ended by the stop's shutdown of the socket, and
 // its own session check ends it as soon as it has a frame in hand.
-#define kPumpStopMs 1500
+#define kPumpStopMs 400
 static void pump_wait(struct StreamState *state, int ms) {  // holds state->lock
   struct timespec deadline;
   clock_gettime(CLOCK_REALTIME, &deadline);
@@ -642,8 +642,8 @@ static int start_stream(CFTypeRef stream) {
     pthread_mutex_unlock(&state->lock);
     return -12780;
   }
-  while (state->pumping)
-    pthread_cond_wait(&state->done, &state->lock);
+  // A pump still leaving is waited for below, with the bound the stop has: waiting for it here
+  // and without one is the start of the graph's next lens or of its video, hanging.
   if (state->control) {
     pthread_mutex_unlock(&state->lock);
     return 0;
@@ -693,9 +693,12 @@ static int start_stream(CFTypeRef stream) {
     close(fd);
     return alreadyRunning ? 0 : -12780;
   }
-  while (state->pumping)
-    pthread_cond_wait(&state->done, &state->lock);
-  if (state->control || state->session != expectedSession) {
+  // A pump that is still leaving (a stop's own wait ran out, or the frame in flight is
+  // being written into a pool that a slow consumer is holding) must not hold this start:
+  // CMCapture waits on the start the way it waits on the stop, and a graph that waits is
+  // the same breakpoint. The answer is "not now" — the caller can start again.
+  pump_wait(state, kPumpStopMs);
+  if (state->pumping || state->control || state->session != expectedSession) {
     int alreadyRunning = state->control != 0;
     pthread_mutex_unlock(&state->lock);
     close(control);

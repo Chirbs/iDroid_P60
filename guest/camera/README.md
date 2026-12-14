@@ -11,9 +11,9 @@ carries (fwprep's `iDroidStream`; the app's `CameraLink`):
 
 | Byte | The guest's device | What the app opens |
 | --- | --- | --- |
-| 5 | Back Camera | the back camera at 1x |
-| 6 | Back Ultra Wide Camera | the back camera at its widest zoom (a logical camera that reaches below 1x switches to its ultra wide lens) |
-| 8 | Back Telephoto Camera | the back camera at its longest lens (the zoom whose ratio is the telephoto's focal length over the wide one) |
+| 5 | Back Camera | the phone's logical back camera |
+| 6 | Back Ultra Wide Camera | that camera's shortest-focal-length physical camera, by its own id |
+| 8 | Back Telephoto Camera | that camera's longest-focal-length physical camera, by its own id |
 | 7 | Front Camera | the front camera |
 
 Each is a stream of its own: `FigCaptureStream` with the port type the graph matches it by
@@ -23,12 +23,18 @@ it can be served: fwprep leaves out a lens whose device, session presets or geom
 give the stream, and the app answers with no camera at all where Camera2 does not reach the lens
 (a telephoto that is not a physical camera of the back camera, say).
 
-The ultra wide and the telephoto are the back camera at a zoom, not a sensor of their own: the
-colour and the picture come from the graph's Back stream, and the lens is what the back camera
-does there. A phone whose back camera is not logical (no physical cameras named, or all of the
-same focal length) therefore has one back lens, and its 1x. It is `CameraLink.longestZoom` and
-`CameraLink.widestZoom` that decide, from `LENS_INFO_AVAILABLE_FOCAL_LENGTHS` and the physical
-cameras' own.
+The ultra wide and the telephoto are the logical back camera's own physical cameras
+(`getPhysicalCameraIds()`), each streamed from its own id. They are deliberately not reached by
+asking the logical camera for a `CONTROL_ZOOM_RATIO` below 1x or above its longest lens: that is
+a request for the phone's own HAL to switch lenses inside a capture request, and this phone's HAL
+stops delivering frames when it is asked to — the graph then hangs and CMCapture ends the daemon
+on a breakpoint (the "Timed out stopping in the camera capture graph" trap). Opening the physical
+camera is a lens of its own with no HAL switch, which is also why a lens change is a new Camera2
+device rather than a zoom.
+
+A phone whose back camera is not logical (no physical cameras named, or all of them at the same
+focal length) therefore has one back lens, its 1x. `CameraLink.beyondPhysicalId` is the rule: the
+shortest focal length is the ultra wide, the longest the telephoto.
 
 ## The rest
 
