@@ -482,9 +482,11 @@ final class CameraLink implements Closeable {
     }
 
     /**
-     * The lenses the guest's D27 profile is prepared for: the first front and back cameras, and,
-     * unless {@code noUltraWide}, the back camera again at its widest zoom ratio as "Back Ultra
-     * Wide Camera" where that ratio is below 1x ({@link #widestZoom}).
+     * The lenses the guest's D27 profile is prepared for: the first front and back cameras, the
+     * back camera again at its widest zoom ratio as "Back Ultra Wide Camera" where that ratio is
+     * below 1x ({@link #widestZoom}; not at all with {@code noUltraWide}), and again at its longest
+     * as "Back Telephoto Camera" where Camera2 names a lens longer than the camera's own
+     * ({@link #longestZoom}).
      */
     static JSONObject capabilities(Context context, boolean noUltraWide) throws CameraAccessException, JSONException {
         CameraManager manager = context.getSystemService(CameraManager.class);
