@@ -33,11 +33,13 @@ permissions:
   contents: read
 
 jobs:
-  # The app's Java on its own (seconds, not the build's minutes): its errors are what a change to
-  # app/src most often gets wrong, and they are on the run's page as annotations.
+  # The app's Java on its own (seconds of compiling, not the build's minutes): its errors are what
+  # a change to app/src most often gets wrong, and they are on the run's page as annotations. The
+  # timeout is the queue's, not the compile's: a Mac runner is shared, and a run that waits for one
+  # for more than a quarter of an hour is a run cancelled while it waits, its own build with it.
   javac:
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
