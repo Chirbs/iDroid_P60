@@ -90,8 +90,8 @@ other. A run without them still builds, and names its artifact `…-noupdate`: t
 over nothing, not even itself. The same four are `IDROID_KEYSTORE`, `IDROID_KEYSTORE_PASS`,
 `IDROID_KEY_PASS` and `IDROID_KEY_ALIAS` for a build made on this machine. A run of the release's
 own build (the `build` job) signs with the project's key from the repository secret
-`ANDROID_KEYSTORE` — or `IDROID_KEYSTORE` with those same password names, where that is what the
-key went into the secrets as.
+`ANDROID_KEYSTORE` — or `IDROID_KEYSTORE`, or the same `FORK_KEYSTORE` family, wherever the key
+went into the secrets.
 
 **Space and time.** The copy downloads the firmware (~11 GB) and unpacks it (~28 GB) into its own
 directory, exactly once, in its own guide. The release's copy is not reused, and not needed.
