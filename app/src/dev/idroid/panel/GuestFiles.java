@@ -29,7 +29,7 @@ final class GuestFiles {
 
     private GuestFiles() { }
 
-    static void install(Context c, File root) {
+    static void install(Context c, File root, boolean enableCamera) {
         // Written into another app's root (SharedRoot): its files are that app's user's, and this
         // one may not write them. The iOS there already has what its own app put in it.
         if (!root.canWrite()) {
@@ -52,20 +52,23 @@ final class GuestFiles {
             registry(c, root);
             return;
         }
+        if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
-        camera(c, root);
+        if (enableCamera) camera(c, root);
     }
 
     private static void camera(Context c, File root) {
         File staging = new File(c.getFilesDir(), "camera-provider");
         if (copy(c, "assets/camera/", staging) == 0) return;
         try {
-            // With a "Back Ultra Wide Camera": the back camera at its widest zoom (0.6x on a Galaxy S24 Ultra).
+            // With a "Back Ultra Wide Camera": the back camera at its widest zoom (0.6x on a Galaxy
+            // S24 Ultra); with a "Back Telephoto Camera": it at its longest (3.5x on this phone's
+            // own, where Camera2 names the sensor).
             org.json.JSONObject lenses = CameraLink.capabilities(c);
             File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
             android.util.AtomicFile file = new android.util.AtomicFile(inventory);
@@ -77,6 +80,9 @@ final class GuestFiles {
                 file.failWrite(out);
                 throw e;
             }
+            // What the phone's Camera2 named, in the log and in the report: which lenses the
+            // profile is prepared for, and the numbers each was given.
+            android.util.Log.i("iDroidCamera", "lenses: " + lenses);
             if (lenses.length() == 0) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
@@ -229,40 +235,29 @@ final class GuestFiles {
      * Returns how many files the package has there (0 also when it cannot be read).
      */
     static int copy(Context c, String prefix, File to) {
-        int files = 0;
-        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
-            for (Enumeration<? extends ZipEntry> all = apk.entries(); all.hasMoreElements(); ) {
-                ZipEntry e = all.nextElement();
-                if (e.isDirectory() || !e.getName().startsWith(prefix)) continue;
-                files++;
-                File f = new File(to, e.getName().substring(prefix.length()));
-                if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
-                f.getParentFile().mkdirs();
-                for (File d = f.getParentFile(); d != null; d = d.getParentFile()) {
-                    chmod(d, 0755);
-                    if (d.equals(to)) break;
-                }
-                byte[] bytes;
-                try (InputStream in = apk.getInputStream(e)) {
-                    bytes = readAll(in);
-                }
-                if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) {
-                    chmod(f, 0755);
-                    continue;
-                }
-                // A new file, not the old one written over: a process that has it mapped keeps its own.
-                File fresh = new File(f.getPath() + ".new");
-                try (OutputStream out = new FileOutputStream(fresh)) {
-                    out.write(bytes);
-                }
-                chmod(fresh, 0755);
-                if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
-            }
+        try {
+            return BundleAssets.install(
+                    new File(c.getApplicationInfo().sourceDir), prefix, to, true, GuestFiles::chmod);
         } catch (IOException e) {
             Log.w(TAG, "cannot install " + prefix, e);
             return 0;
         }
-        return files;
+    }
+
+    // An APK built without the iOS SDK has no bundled files to update.
+    static boolean differs(Context c, String prefix, File installed) throws IOException {
+        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
+            for (Enumeration<? extends ZipEntry> all = apk.entries(); all.hasMoreElements(); ) {
+                ZipEntry e = all.nextElement();
+                if (e.isDirectory() || !e.getName().startsWith(prefix)) continue;
+                File file = new File(installed, e.getName().substring(prefix.length()));
+                if (!file.isFile() || file.length() != e.getSize()) return true;
+                try (InputStream in = apk.getInputStream(e)) {
+                    if (!Arrays.equals(readAll(in), readAll(file))) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static byte[] readAll(InputStream in) throws IOException {

@@ -23,7 +23,6 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -45,7 +44,37 @@ final class Installer {
     static final String ACTION = "dev.idroid.panel.INSTALL";
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
+    /** The worker's tasks queued or under way (busy). */
+    private static final java.util.concurrent.atomic.AtomicInteger pending = new java.util.concurrent.atomic.AtomicInteger();
+
     private Installer() { }
+
+    /**
+     * `task` on the worker, for the system in `home`: not at all once that system is deleted
+     * (Kernel.deleteSystem, which runs between the worker's tasks), so that nothing makes its
+     * root again.
+     */
+    private static void run(File home, Runnable task) {
+        pending.incrementAndGet();
+        worker.execute(() -> {
+            try {
+                if (new File(home, "root/sbin/launchd").exists()) task.run();
+                else Log.w(TAG, "IPA work for " + home + " dropped: its system is deleted");
+            } finally {
+                pending.decrementAndGet();
+            }
+        });
+    }
+
+    /** Whether an IPA is queued or being unpacked, or other work of the worker's is. */
+    static boolean busy() {
+        return pending.get() > 0;
+    }
+
+    /** `task` on the worker, between its tasks; returns what it returns, once it has run. */
+    static <T> T between(java.util.concurrent.Callable<T> task) throws Exception {
+        return worker.submit(task).get();
+    }
 
     /** The name a content provider gives the file, or null. */
     static String displayName(Context c, Uri u) {
@@ -62,7 +91,7 @@ final class Installer {
         Device device = Device.current(c);
         if (!device.ios()) return;
         File home = device.home(c);
-        worker.execute(() -> {
+        run(home, () -> {
             try { new InstallJobs(home).recover(); }
             catch (IOException e) { Log.w(TAG, "Cannot recover IPA jobs", e); }
         });
@@ -77,7 +106,7 @@ final class Installer {
         if (!device.ios()) return;
         File home = device.home(app);
         ClipData clip = intent.getClipData();
-        worker.execute(() -> {
+        run(home, () -> {
             try {
                 InstallJobs store = new InstallJobs(home);
                 try { store.recover(); }
@@ -124,8 +153,12 @@ final class Installer {
             if (!part.mkdir()) throw new IOException("Cannot create staging directory");
             staging = part;
             int found = unpack(c, uri, part, store, job);
+            String incomplete = found == 0 ? IpaPayload.check(part) : null;
             if (found != 0) {
                 failure = c.getString(found < 0 ? R.string.ipa_not_zip : R.string.ipa_no_payload, job.name);
+            } else if (incomplete != null) {
+                // The daemon would refuse this too, but only after copying it into the inbox.
+                failure = incomplete;
             } else {
                 // 先记录等待状态再发布完整目录，避免覆盖客体刚写回的结果。
                 store.save(job, "waiting", "");
@@ -144,22 +177,96 @@ final class Installer {
         else wake(new File(inbox, ".wake"));
     }
 
-    static void installClip(Context context) {
+    static void manageHelper(Activity activity, Device device) {
+        if (!device.installed(activity)) {  // the Assistant goes into a root: there is none to take it
+            toast(activity, activity.getString(R.string.ipa_no_ios));
+            return;
+        }
+        File home = device.home(activity);
+        run(home, () -> {
+            try {
+                File info = helperInfo(home);
+                boolean installed = info != null;
+                boolean bundled;
+                try (java.util.zip.ZipFile apk = new java.util.zip.ZipFile(activity.getApplicationInfo().sourceDir)) {
+                    bundled = InstallJobs.bundledHelper(apk);
+                }
+                if (!installed && !bundled) {
+                    toast(activity, activity.getString(R.string.helper_unavailable));
+                    return;
+                }
+                boolean newer = installed && bundled && GuestFiles.differs(activity, InstallJobs.HELPER, info.getParentFile());
+                int message = device == Device.PAD
+                        ? (installed ? R.string.helper_remove_pad : R.string.helper_install_pad)
+                        : (installed ? R.string.helper_remove_confirm : R.string.helper_install_confirm);
+                activity.runOnUiThread(() -> {
+                    if (activity.isDestroyed() || activity.isFinishing() || Device.current(activity) != device) return;
+                    android.app.AlertDialog.Builder dialog = Dialogs.builder(activity)
+                            .setTitle(R.string.share_install)
+                            .setMessage(message)
+                            .setNegativeButton(android.R.string.cancel, null);
+                    if (installed) {
+                        dialog.setPositiveButton(R.string.helper_remove, (d, i) -> {
+                            if (!signal(new File(new InstallJobs(home).inbox, ".wake"), (byte)'U'))
+                                toast(activity, activity.getString(R.string.helper_offline));
+                        });
+                        if (newer) dialog.setNeutralButton(R.string.helper_update, (d, i) -> installHelper(activity, device));
+                    } else dialog.setPositiveButton(R.string.helper_install, (d, i) -> installHelper(activity, device));
+                    android.app.AlertDialog shown = dialog.show();
+                    // The installed state's positive action is "remove", which is destructive.
+                    if (installed) Dialogs.danger(shown);
+                });
+            } catch (IOException e) {
+                Log.e(TAG, "Cannot inspect assistant", e);
+                toast(activity, activity.getString(R.string.share_failed));
+            }
+        });
+    }
+
+    private static File helperInfo(File home) throws IOException {
+        File[] containers = new File(home, "root/private/var/containers/Bundle/Application").listFiles();
+        if (containers != null) for (File container : containers) {
+            File info = new File(container, "Install.app/Info.plist");
+            if (info.isFile() && info.length() <= 65536 && new String(java.nio.file.Files.readAllBytes(info.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).contains("<string>dev.idroid.install</string>")) return info;
+        }
+        return null;
+    }
+
+    private static void installHelper(Context context, Device device) {
         Context c = context.getApplicationContext();
-        worker.execute(() -> {
-            File inbox = new InstallJobs(Device.PHONE.home(c)).inbox;
+        run(device.home(c), () -> {
+            File inbox = new InstallJobs(device.home(c)).inbox;
             // Use the IPA worker's staging names so recovery can reclaim interrupted copies.
-            // No job record: Clip is bundled with the app and keeps the guest's error alerts.
+            // Bundled apps keep the guest's error alerts.
             File entry = new File(inbox, InstallJobs.newId());
             File stage = new File(entry + ".part");
             try {
-                if (GuestFiles.copy(c, "assets/clip/", stage) < 2 || !stage.renameTo(entry))
-                    throw new IOException("Could not stage Clip");
+                if (GuestFiles.copy(c, "assets/share/", stage) < 2 || !stage.renameTo(entry))
+                    throw new IOException("Could not stage assistant");
                 wake(new File(inbox, ".wake"));
-                toast(c, c.getString(R.string.clip_pending));
+                toast(c, c.getString(R.string.share_pending));
             } catch (IOException e) {
                 InstallJobs.deletePart(stage);
-                toast(c, c.getString(R.string.clip_failed));
+                toast(c, c.getString(R.string.share_failed));
+            }
+        });
+    }
+
+    static void shared(Context app, InstallJobs store, String key) {
+        run(store.home, () -> {
+            try {
+                File file = store.claimShare(key);
+                if (file == null) return;
+                InstallJobs.Job job = store.resumeShare(key, file);
+                if (job != null) {
+                    store.save(job, "queued", "");
+                    install(app, store, job, Uri.fromFile(file));
+                }
+                InstallJobs.deletePart(new File(store.pendingShares, key));
+            } catch (IOException | RuntimeException e) {
+                Log.e(TAG, "Cannot install shared package", e);
+                toast(app, app.getString(R.string.ipa_status_error));
             }
         });
     }
@@ -184,11 +291,15 @@ final class Installer {
     private static int extract(File to, InstallJobs store, InstallJobs.Job job,
                                ZipInputStream zip, IpaSpace space) throws IOException {
         boolean any = false, payload = false;
+        InstallJobs.Payload entries = new InstallJobs.Payload();
         long last = android.os.SystemClock.elapsedRealtime();
         byte[] buf = new byte[1 << 16];
         for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
             any = true;
-            File f = InstallJobs.payloadFile(to, e.getName());
+            // macOS stores a file's extended attributes as ._NAME beside it, and the daemon counts
+            // Payload/._Name.app as a second app: leave them out, as scripts/install-ipa.sh does.
+            if (IpaPayload.sidecar(e.getName())) continue;
+            File f = entries.entry(to, e.getName());
             if (f == null) continue;
             payload = true;
             space.entry();
@@ -233,6 +344,11 @@ final class Installer {
     static boolean checkNetwork(Context c, Device device) {
         return device.ios() && Device.current(c) == device && device.installed(c)
                 && signal(new File(device.home(c), "quick-actions.fifo"), (byte)'D');
+    }
+
+    static boolean setOrientationLocked(Context c, Device device, boolean locked) {
+        return device.ios() && Device.current(c) == device && device.installed(c)
+                && signal(new File(device.home(c), "quick-actions.fifo"), (byte)(locked ? 'R' : 'r'));
     }
 
     private static boolean signal(File fifo, byte command) {

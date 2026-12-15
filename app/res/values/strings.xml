@@ -46,7 +46,13 @@
     <string name="gpu_body">iOS draws with this device\'s GPU where it can. Without it, iOS draws on the processor: it works, but slowly.</string>
     <string name="gpu_checking">Checking the GPU…</string>
     <string name="gpu_ok">The GPU can draw for iOS.</string>
+    <string name="gpu_experimental">Experimental GPU support (PanVK): the GPU can draw for iOS.</string>
+    <string name="gpu_pad_services">The CPU draws iPadOS. The GPU can accelerate built-in wallpapers.</string>
+    <string name="gpu_services">The CPU draws iOS. The GPU can accelerate built-in wallpapers and, when installed, the camera provider.</string>
+    <string name="diag_service_gpu">CPU (limited GPU acceleration)</string>
     <string name="gpu_apps">The GPU can draw the faces and apps of the watch; the screen is put together on the processor.</string>
+    <string name="gpu_camera_unavailable">The iPhone camera needs GPU acceleration and will be unavailable.</string>
+    <string name="gpu_apps_device">The GPU can draw apps; the screen is put together on the processor.</string>
     <string name="gpu_no_host">This build of the app has no GPU support: iOS will draw on the processor.</string>
     <string name="gpu_old_android">Hardware rendering needs Android 11 or later. iOS will draw on the CPU.</string>
     <string name="gpu_refused">The GPU cannot draw for iOS: iOS will draw on the processor (slower).</string>
@@ -58,7 +64,8 @@
     <string name="phantom_item">Child process limit</string>
     <string name="phantom_off">Lifted</string>
     <string name="phantom_adb_confirmed">Lifted with ADB (as you said)</string>
-    <string name="phantom_on">On: iOS would be stopped</string>
+    <string name="phantom_on">Limit unverified</string>
+    <string name="phantom_adb_verify">Already used ADB? Check the limit below. If it shows max_phantom_processes=2147483647, tap “%1$s” below even if the warning remains. Otherwise follow the steps to lift the limit.</string>
     <string name="phantom_not_needed">This Android version has no such limit.</string>
     <string name="phantom_how_settings">Turn on <b>Disable child process restrictions</b> in Developer options, then come back.</string>
     <string name="phantom_how_devoptions">Developer options are hidden. Open <b>About phone</b> and tap <b>Build number</b> (on some phones: the OS version) seven times, then come back.</string>
@@ -122,7 +129,7 @@
 
     <string name="first_boot_title">The first start</string>
     <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that stops iOS.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
-    <string name="first_boot_body_mac">The first start of macOS boots to LoginWindow and builds the desktop session. That takes <b>about a minute</b>. Later starts are faster.\n\n• Sign in at LoginWindow with account <b>darwin</b> and initial password <b>darwin</b>.\n• Tap the floating <b>⌨</b> button in the bottom-right corner to open the Android keyboard and Mac modifier bar.\n• The screen acts as a relative trackpad: move one finger to steer the pointer, tap to click, hold still for half a second then slide to drag a window by its title bar, and use two fingers to right-click or scroll.\n• Keep iDroid open and the screen on. Better plugged in: it works the processor hard.</string>
+    <string name="first_boot_body_mac">The first start of macOS boots to LoginWindow and builds the desktop session. That takes <b>about a minute</b>. Later starts are faster.\n\n• Sign in at LoginWindow with account <b>darwin</b> and initial password <b>darwin</b>.\n• Touch works directly on the screen by default. Pull down (or tap) the small notch tab at the top-center to open the Mac bar and switch live between native touch and <b>Trackpad</b> mode (one finger moves the pointer, tap to click, hold half a second then slide to drag, two fingers to right-click or scroll).\n• Open the Android keyboard and Mac modifier keys from the top bar or the floating <b>⌨</b> button in the bottom-right corner (which can be hidden in Settings).\n• Keep iDroid open and the screen on. Better plugged in: it works the processor hard.</string>
     <string name="first_boot_start">Start iOS</string>
     <string name="first_boot_no_firmware">The firmware is not installed yet.</string>
 
@@ -134,11 +141,32 @@
     <string name="notification_title">Downloading the iOS firmware</string>
     <!-- Installing an IPA file shared to iDroid or opened with it (InstallActivity, Installer). -->
     <string name="ipa_pick">Install IPA</string>
-    <string name="ipa_pick_detail">Choose a local .ipa file to install in %1$s</string>
+    <string name="ipa_pick_detail">Choose a local .ipa or .tipa file to install in %1$s</string>
+    <string name="share_install">iDroid Assistant</string>
+    <string name="folder_title">Shared Android folder</string>
+    <string name="folder_detail">Choose a folder for read-only access by iOS apps, then connect in iDroid Assistant. Downloaded copies stay in iOS.</string>
+    <string name="folder_selected">Sharing %1$s. Downloaded copies stay in iOS when sharing stops.</string>
+    <string name="folder_choose">Choose folder</string>
+    <string name="folder_stop">Stop sharing</string>
+    <string name="folder_ready">Folder approved. Connect in iDroid Assistant in iOS.</string>
+    <string name="folder_failed">Cannot retain read access to this folder</string>
+    <string name="share_detail">Manage the iOS app for shared IPA and TIPA files and clipboard transfers</string>
+    <string name="share_detail_pad">Manage the iPad app for installing shared IPA and TIPA files</string>
+    <string name="helper_install_pad">Install iDroid Assistant to open shared IPA and TIPA files on iPad?</string>
+    <string name="helper_remove_pad">Uninstall iDroid Assistant and its iPad share extension?</string>
+    <string name="helper_unavailable">This build does not include iDroid Assistant.</string>
+    <string name="helper_install_confirm">Install iDroid Assistant in iOS? It replaces iDroid Clip.</string>
+    <string name="helper_remove_confirm">Uninstall iDroid Assistant? This removes clipboard transfers and the iOS share extension.</string>
+    <string name="helper_install">Install</string>
+    <string name="helper_update">Update assistant</string>
+    <string name="helper_remove">Uninstall</string>
+    <string name="helper_offline">Start iOS before uninstalling the assistant</string>
+    <string name="share_pending">Installing in iOS. Wait for the iDroid icon.</string>
+    <string name="share_failed">Cannot load iDroid Assistant</string>
     <string name="ipa_no_picker">No file picker available.</string>
     <string name="ipa_invalid_selection">Cannot read the selection. Choose a local IPA file.</string>
     <string name="ipa_target">Install in iOS</string>
-    <string name="ipa_not_ipa">Not an IPA file: %1$s</string>
+    <string name="ipa_not_ipa">Select an IPA or TIPA file: %1$s</string>
     <string name="ipa_not_zip">%1$s is not an IPA file (not a ZIP archive).</string>
     <string name="ipa_no_payload">%1$s has no app in it (no Payload folder).</string>
     <string name="ipa_no_ios">Set up iOS in iDroid first.</string>
@@ -160,6 +188,9 @@
     <string name="settings_title">Settings</string>
     <string name="settings_version">Version %1$s</string>
     <string name="settings_update">Check for updates</string>
+    <string name="settings_beta">Beta builds</string>
+    <string name="settings_beta_detail">Also offer builds of the latest code, made at every change</string>
+    <string name="settings_beta_note">Beta builds are published without being tested. Turned off, the one installed stays until the next release: Android does not install an older version over a newer one.</string>
     <string name="settings_device">Device</string>
     <string name="settings_device_current">running now</string>
     <string name="settings_device_switch">Switch to %1$s?</string>
@@ -167,6 +198,8 @@
     <string name="settings_nav_bar">Android navigation bar</string>
     <string name="settings_nav_bar_on">Kept shown below the screen, so a swipe up from the bottom edge always reaches iOS</string>
     <string name="settings_nav_bar_off">Hidden; a swipe from the bottom edge can bring it back</string>
+    <string name="settings_camera">iPhone camera</string>
+    <string name="settings_camera_detail">Turn off to reduce memory and GPU use when you don’t need the camera. Takes effect the next time iOS starts.</string>
     <string name="settings_pip">Picture-in-picture</string>
     <string name="settings_pip_on">Show the %1$s in a small window when you go Home on Android</string>
     <string name="settings_pip_off">Send the %1$s to the background when you go Home on Android</string>
@@ -174,8 +207,30 @@
     <string name="settings_watch_charger_on">Charges with this phone, and shows Nightstand mode when left alone</string>
     <string name="settings_watch_charger_off">On the wrist, running on its battery</string>
     <string name="settings_device_busy">A firmware is being downloaded or installed. Pause it or let it finish first.</string>
-    <string name="settings_refresh">Refresh rate</string>
+    <string name="settings_delete_system">Delete a system</string>
+    <string name="settings_delete_system_detail">Free the storage an installed system takes</string>
+    <string name="settings_delete_system_choose">Delete which system?</string>
+    <string name="settings_delete_system_confirm">Delete %2$s\'s %1$s?</string>
+    <string name="settings_delete_system_confirm_detail">Its apps and data are deleted with it. To use %1$s again, its firmware is downloaded and prepared again.</string>
+    <string name="settings_delete_system_running">%1$s is powered off first.</string>
+    <string name="settings_delete_system_delete">Delete</string>
+    <string name="settings_delete_system_done">System deleted: %1$s freed</string>
+    <string name="settings_delete_system_failed">Not all of the system could be deleted.</string>
     <string name="settings_refresh_capped">%1$d Hz is more than this screen is allowed to reach now (%2$d Hz). The refresh-rate limit in Android\'s own display settings keeps the panel there; raise it for the full rate.</string>
+    <string name="settings_delete_system_installing">An app is being installed. Try again when it is done.</string>
+    <string name="settings_shutdown_all">Shut down all instances</string>
+    <string name="settings_shutdown_all_detail">Stop every running iDroid system and close the app to free its memory</string>
+    <string name="settings_shutdown_all_confirm">Shut down all instances?</string>
+    <string name="settings_shutdown_all_confirm_detail">Every running iDroid system stops and the app closes. Installed apps and data stay.</string>
+    <string name="settings_shutdown_all_action">Shut down</string>
+    <string name="settings_mac_touch">macOS touch input</string>
+    <string name="settings_mac_touchscreen">Native touchscreen</string>
+    <string name="settings_mac_trackpad">Trackpad</string>
+    <string name="settings_mac_touch_external">When macOS is shown on an external screen, this device acts as a trackpad.</string>
+    <string name="settings_mac_keyboard_button">Floating keyboard button</string>
+    <string name="settings_mac_keyboard_button_detail">Show the ⌨ button in the bottom-right corner. You can still open the keyboard from the top bar.</string>
+    <string name="mac_bar_handle_desc">Open Mac controls bar</string>
+    <string name="settings_refresh">Refresh rate</string>
     <string name="settings_refresh_auto">Auto</string>
     <string name="settings_refresh_auto_detail">Auto: draws as fast as this screen refreshes</string>
     <string name="settings_refresh_120">120 Hz</string>
@@ -184,6 +239,10 @@
     <string name="settings_refresh_60_detail">60 Hz: steadier motion and less battery use</string>
     <string name="settings_refresh_30">30 Hz (low-end devices)</string>
     <string name="settings_refresh_30_detail">30 Hz: the least work for a slow processor</string>
+    <string name="settings_gpu_driver">GPU Driver</string>
+    <string name="settings_gpu_driver_auto">Auto</string>
+    <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_system">System</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
@@ -193,7 +252,7 @@
     <string name="settings_feedback">Report a problem</string>
     <string name="settings_feedback_detail">On GitHub: a bug report, a question or an idea</string>
     <string name="settings_logs">Share logs</string>
-    <string name="settings_logs_detail">iOS\'s, the GPU\'s and the setup\'s logs, in a ZIP file</string>
+    <string name="settings_logs_detail">iOS\'s, the GPU\'s and the setup\'s logs, in two ZIP files: one with them as .txt, to send on</string>
     <string name="logs_collecting">Collecting the logs…</string>
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_about">About</string>
@@ -213,6 +272,7 @@
 
     <!-- New versions (UpdateCheck). -->
     <string name="update_title">iDroid %1$s is available (this is %2$s)</string>
+    <string name="update_title_beta">Beta build %1$s is available (this is %2$s)</string>
     <string name="update_no_notes">This release has no notes.</string>
     <string name="update_download">Download</string>
     <string name="update_later">Later</string>

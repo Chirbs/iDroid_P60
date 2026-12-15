@@ -12,6 +12,7 @@
 // run as the app's user carries the packets: `relay` is its command line, to which the number
 // of the inherited socket is appended.
 #pragma once
+#include <android/data_space.h>
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <media/NdkImageReader.h>
@@ -22,6 +23,8 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <poll.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -45,6 +48,8 @@ class DisplayOut {
 
   bool start(uint32_t width, uint32_t height, const std::string& relay) {
     width_ = width, height_ = height, relay_ = relay;
+    const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
+    panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
     reader_ = make_reader(&window_);
     if (!reader_) return false;
     std::thread([this] { link_loop(); }).detach();
@@ -76,7 +81,12 @@ class DisplayOut {
   const GetId get_id_ = reinterpret_cast<GetId>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
 
   AImageReader* make_reader(ANativeWindow** window) {
-    const uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+    // On ARM Mali with PanVK over mali_kbase, COMPOSER_OVERLAY selects vendor AFBC/tiled
+    // layouts that SurfaceFlinger shows black; linear uncompressed buffers stay zero-copy.
+    const uint64_t usage = panvk_
+        ? (AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+           AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
+        : (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
     AImageReader* reader = nullptr;
     media_status_t result = AImageReader_newWithUsage(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
                                                       AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader);
@@ -98,6 +108,7 @@ class DisplayOut {
       AImageReader_delete(reader);
       return nullptr;
     }
+    ANativeWindow_setBuffersDataSpace(*window, ADATASPACE_SRGB);
     return reader;
   }
 
@@ -133,6 +144,11 @@ class DisplayOut {
 
   static double now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  void reset_counts_locked(double since) {
+    since_ = since;
+    frames_ = presented_ = released_ = dropped_ = waited_ = 0;
   }
 
   static void release_buffers(const std::vector<AHardwareBuffer*>& buffers) {
@@ -200,6 +216,24 @@ class DisplayOut {
       if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
       return;
     }
+    // PanVK's acquire fence is not always signalled cleanly across MediaTek SurfaceFlinger;
+    // wait here and publish without a fence only once the fence has signalled.
+    if (panvk_ && fence >= 0) {
+      pollfd p = {fence, POLLIN, 0};
+      int waited;
+      do {
+        p.revents = 0;
+        waited = poll(&p, 1, 200);
+      } while (waited < 0 && errno == EINTR);
+      if (waited <= 0 || !(p.revents & POLLIN)) {
+        if (++failures_ <= 5) say_("the display: PanVK acquire fence did not signal (%d)", waited);
+        AImage_deleteAsync(image, fence);
+        ++dropped_;
+        return;
+      }
+      close(fence);
+      fence = -1;
+    }
     AHardwareBuffer* buffer = nullptr;
     if (link_ < 0 || !showing_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
       AImage_deleteAsync(image, fence);
@@ -261,7 +295,7 @@ class DisplayOut {
       say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u waits "
           "for release, %zu held)",
           frames_, t - since_, presented_, released_, dropped_, waited_, held_.size());
-      since_ = t, frames_ = presented_ = released_ = dropped_ = waited_ = 0;
+      reset_counts_locked(t);
     }
   }
 
@@ -343,6 +377,8 @@ class DisplayOut {
           if (showing != showing_) say_("the display: the app %s", showing ? "shows it" : "has no surface");
           // Losing the layer does not release submitted images. The app can still acknowledge them.
           release_fences_ = compatible && p.b != 0;
+          // 重新取得显示层后从首帧开始计时，同一层的重复通知保留当前统计。
+          if (showing && !showing_) reset_counts_locked(0);
           showing_ = showing;
         }
         if (fence >= 0) close(fence);
@@ -391,6 +427,7 @@ class DisplayOut {
   void (*say_)(const char* fmt, ...);
   uint32_t width_ = 0, height_ = 0;
   std::string relay_;
+  bool panvk_ = false;
   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
 
   std::mutex lock_;  // all below

@@ -158,6 +158,7 @@ final class FirmwareInstall {
                 return false;
             }
             if (exit != 0 || !finished) throw new IOException(lastError != null ? lastError : "fwprep exited with " + exit);
+            AndroidFolder.stop(device);
             if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove the old " + root);
             if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
             status.done = total();
@@ -233,8 +234,15 @@ final class FirmwareInstall {
         return -1;
     }
 
-    private static boolean deleteTree(File f) {
+    /** Deletes a file or a tree, not following links; also Kernel.finishDeleting's. */
+    static boolean deleteTree(File f) {
         if (f.isDirectory() && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
+            // A directory iOS made read-only in a root that booted: the app owns it all the same.
+            if (!f.canWrite() || !f.canExecute() || !f.canRead()) {
+                f.setReadable(true, true);
+                f.setWritable(true, true);
+                f.setExecutable(true, true);
+            }
             File[] all = f.listFiles();
             if (all != null) for (File c : all) deleteTree(c);
         }

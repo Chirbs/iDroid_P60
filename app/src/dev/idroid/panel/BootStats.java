@@ -7,15 +7,21 @@ final class BootStats {
     final long start;
     long launched = -1, connected = -1, ready = -1, first = -1, last = -1;
     long sampled = -1, fps = -1;
-    boolean failed, gpu;
+    boolean failed, gpu, serviceGpu;
     Process child;
 
     // ikernel takes option/value pairs up to the guest executable (kernel/main.cpp).
+    // The only exception is --no-qos-nice, which takes no value.
     static boolean requestsGpu(java.util.List<String> command) {
-        for (int i = 1; i + 1 < command.size() && command.get(i).startsWith("-"); i += 2) {
-            if ("--gpu".equals(command.get(i)) && !command.get(i + 1).isEmpty()) return true;
+        boolean gpu = false;
+        for (int i = 1; i + 1 < command.size(); ) {
+            String option = command.get(i++);
+            if (!option.startsWith("-")) break;
+            if ("--no-qos-nice".equals(option)) continue;
+            String value = command.get(i++);
+            if ("--gpu".equals(option)) gpu = !value.isEmpty();
         }
-        return false;
+        return gpu;
     }
 
     synchronized boolean ended() {

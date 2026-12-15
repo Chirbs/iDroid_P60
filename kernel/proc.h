@@ -32,6 +32,17 @@ bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, in
 
 // The guest process is ending (exit or a fatal signal): release its kernel objects.
 void on_exit(int status);
+// The host thread that ends this process, 0 while it lives (proc.cpp). Every trap and fault
+// checks it, and it is 0 for nearly all of a process's life: the check is inline and what
+// waits is out of line.
+extern std::atomic<int> g_ending;
+void stay_if_ending_slow();
+// Does not return on a thread of a process that another of its threads is ending.
+inline void stay_if_ending() {
+  // Relaxed: a thread that sees it is not ending, and one that sees it ending only waits for
+  // the host to end the process, so no write of the ending thread is ordered before this.
+  if (__builtin_expect(g_ending.load(std::memory_order_relaxed) != 0, 0)) stay_if_ending_slow();
+}
 
 trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a);
 trap::Sys execve(trap::Ctx& c, const uint64_t* a);
@@ -77,6 +88,7 @@ void reap_auto_reaped_children();  // reap zombies when guest sets SIGCHLD SIG_I
 bool take_child_exited();          // lock-free check-and-clear of child-exited flag for self
 // The guest's memorystatus level under host memory pressure (see proc.cpp: shed_under_pressure).
 int32_t memorystatus_level();
+bool host_mem_available_bytes(uint64_t* out);
 // True for core iOS/macOS system daemons that shed_under_pressure() must never kill.
 bool is_protected_daemon(const char* path);
 // Finds children of this process that died without saying so (see proc.cpp). Returns
@@ -121,9 +133,12 @@ inline constexpr uint32_t kAuthIdNone = UINT32_MAX - 100;  // Darwin KAUTH_UID_N
 int assume_identity(uint32_t uid, uint32_t gid);
 // Whether the calling thread acts as an identity it assumed (settid), not as its process.
 bool assumed_identity();
-// --guest-env KEY=VALUE: added to the environment of every program spawned or exec'd
-// (debugging: OS_ACTIVITY_DT_MODE=1 sends os_log to stderr, which the trap log shows).
+// --guest-env KEY=VALUE: added to the environment of every program spawned or exec'd that
+// --only names (debugging: OS_ACTIVITY_DT_MODE=1 sends os_log to stderr, which the trap log
+// shows); --system-env KEY=VALUE: added to every program's, whatever --only names (what the
+// system needs to run, such as the GPU's settings). g_guest_env_all marks the second kind.
 extern const char* g_guest_env[16];
+extern bool g_guest_env_all[16];
 extern int g_nguest_env;
 // --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
 // added to the environment of every program.
@@ -146,6 +161,9 @@ bool sandboxed(int32_t pid);
 // The sandbox data container path of a process (empty if uncontainerized).
 void set_container(int32_t pid, const char* path);
 bool container_of_pid(int32_t pid, char* out, size_t cap);
+// Per-task dyld_all_image_infos for SET_DYLD_IMAGES and TASK_DYLD_INFO.
+bool update_dyld_info(uint64_t addr, uint64_t size);
+bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint64_t* size);
 // A targeted sandbox container extension takes effect only when the recipient consumes it.
 void issue_container(int32_t pid, const char* path);
 void consume_container(const char* path);

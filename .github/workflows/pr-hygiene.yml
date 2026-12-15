@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Fast PR hygiene and gpu/patches/ guardrails, run on every pull request (including docs,
+# translations, shell scripts, and patch-only changes) without waiting on NDK or firmware builds.
+#
+# The fork runs scripts/check-pr-hygiene.py's gpu/patches/ checks alone (--patches-only):
+# consecutive 0001..00NN numbering (no gaps or duplicates) and Upstream-Status: trailers across
+# every series under gpu/patches/. The DCO and SPDX checks are upstream's for its own short-lived
+# pull requests; this fork's pull request is one long-lived branch whose range carries upstream's
+# own squash commits (no Signed-off-by, and not this fork's to rewrite), so those two cannot pass
+# here and are dropped. Upstream's checks:
+#   - DCO sign-off (Signed-off-by:) on every commit in the PR, including merge commits;
+#   - SPDX-License-Identifier headers and license zones on newly added source/script/app XML files
+#     and newly added source files inside added or modified gpu/patches/**/*.patch files.
+name: PR hygiene
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'ci/**']
+  workflow_dispatch:
+
+concurrency:
+  group: pr-hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: PR hygiene self-tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Check PR hygiene and gpu/patches
+        run: |
+          # The fork: the gpu/patches/ checks alone, on the working tree at HEAD (the header
+          # above says why the DCO and SPDX checks are not run here).
+          python3 scripts/check-pr-hygiene.py --patches-only

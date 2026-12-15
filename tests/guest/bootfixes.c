@@ -34,6 +34,7 @@
 extern int __proc_info(int callnum, int pid, uint32_t flavor, uint64_t arg, void* buffer, int buffersize);
 extern int __mac_syscall(const char* policy, int call, void* arg);
 extern int fileport_makeport(int fd, mach_port_t* port);
+extern size_t os_proc_available_memory(void);
 extern kern_return_t mach_voucher_attr_command(mach_voucher_t, mach_voucher_attr_key_t, mach_voucher_attr_command_t,
                                                mach_voucher_attr_content_t, mach_voucher_attr_content_size_t,
                                                mach_voucher_attr_content_t, mach_voucher_attr_content_size_t*);
@@ -746,6 +747,118 @@ int main(void) {
       ok = 0;
     }
     printf("pipe2+dup3: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 15. task_info arm64 Darwin ABI flavors: TASK_BASIC_INFO (64_2=18), TASK_BASIC_INFO_32 (4),
+  //     TASK_THREAD_TIMES_INFO (3), TASK_EVENTS_INFO (2), MACH_TASK_BASIC_INFO (20), TASK_VM_INFO (22).
+  {
+    int ok = 1;
+    task_basic_info_data_t tb = {};
+    mach_msg_type_number_t cnt = TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&tb, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_BASIC_INFO_COUNT || tb.virtual_size == 0 || tb.virtual_size > (32ull << 30) ||
+        tb.resident_size == 0) {
+      ok = 0;
+    }
+    task_basic_info_32_data_t tb32 = {};
+    cnt = TASK_BASIC_INFO_32_COUNT;
+    if (task_info(mach_task_self(), TASK_BASIC_INFO_32, (task_info_t)&tb32, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_BASIC_INFO_32_COUNT || tb32.resident_size == 0) {
+      ok = 0;
+    }
+    task_thread_times_info_data_t tt = {};
+    cnt = TASK_THREAD_TIMES_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_THREAD_TIMES_INFO, (task_info_t)&tt, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_THREAD_TIMES_INFO_COUNT) {
+      ok = 0;
+    }
+    task_events_info_data_t te = {};
+    cnt = TASK_EVENTS_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_EVENTS_INFO, (task_info_t)&te, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_EVENTS_INFO_COUNT) {
+      ok = 0;
+    }
+    mach_task_basic_info_data_t mtb = {};
+    cnt = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&mtb, &cnt) != KERN_SUCCESS ||
+        cnt != MACH_TASK_BASIC_INFO_COUNT || mtb.virtual_size == 0 || mtb.virtual_size > (32ull << 30) ||
+        mtb.resident_size == 0 || mtb.resident_size_max < mtb.resident_size) {
+      ok = 0;
+    }
+    task_vm_info_data_t tvm = {};
+    cnt = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&tvm, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_VM_INFO_COUNT || tvm.virtual_size == 0 || tvm.virtual_size > (32ull << 30) ||
+        tvm.resident_size == 0 || tvm.resident_size_peak < tvm.resident_size ||
+        tvm.min_address != 0x100000000ull || tvm.max_address <= tvm.min_address) {
+      ok = 0;
+    }
+    printf("task_info ABI: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 16. memorystatus_available_memory (syscall 534 / os_proc_available_memory) agrees with
+  //     TASK_VM_INFO.limit_bytes_remaining within sampling drift.
+  {
+    task_vm_info_data_t tvm = {};
+    mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&tvm, &cnt);
+    size_t avail = os_proc_available_memory();
+    uint64_t rem = tvm.limit_bytes_remaining;
+    uint64_t diff = avail > rem ? (avail - rem) : (rem - avail);
+    int ok = (kr == KERN_SUCCESS && cnt == TASK_VM_INFO_COUNT && avail > 0 && diff <= (64ull << 20));
+    printf("os_proc_available_memory: %zu MiB vs limit_bytes_remaining %llu MiB -> %s\n",
+           avail >> 20, (unsigned long long)(rem >> 20), ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 17. __mac_syscall("Quarantine", 182): process responsibility query returns the
+  //     responsible audit_token_t and executable path (used by macOS tccd attribution).
+  {
+    int ok = 1;
+    int32_t tok[8] = {};
+    uint64_t zero_len = 0;
+    uint64_t req1[10] = {(uint64_t)getpid(), 1, (uint64_t)(uintptr_t)tok,
+                         (uint64_t)(uintptr_t)&zero_len};
+    if (__mac_syscall("Quarantine", 182, req1) != 0 || tok[1] != (int32_t)geteuid() ||
+        tok[2] != (int32_t)getegid() || tok[3] != (int32_t)getuid() ||
+        tok[4] != (int32_t)getgid() || tok[5] != (int32_t)getpid() || tok[7] != 1) {
+      ok = 0;
+    }
+
+    char path[1024] = {};
+    uint64_t path_len = sizeof path;
+    uint64_t flags = 0, len1 = 64, len2 = 128;
+    char buf1[64] = {}, buf2[128] = {};
+    uint64_t req2[10] = {
+        (uint64_t)getpid(),       1,
+        0,                        (uint64_t)(uintptr_t)&path_len,
+        (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&flags,
+        (uint64_t)(uintptr_t)&len1, (uint64_t)(uintptr_t)buf1,
+        (uint64_t)(uintptr_t)&len2, (uint64_t)(uintptr_t)buf2,
+    };
+    if (__mac_syscall("Quarantine", 182, req2) != 0 || path_len == 0 ||
+        strlen(path) + 1 != path_len || strstr(path, "bootfixes") == NULL ||
+        len1 != 0 || len2 != 0) {
+      ok = 0;
+    }
+
+    uint64_t bad_pid[10] = {999999, 1, (uint64_t)(uintptr_t)tok};
+    errno = 0;
+    if (__mac_syscall("Quarantine", 182, bad_pid) != -1 || errno != ESRCH) ok = 0;
+
+    uint64_t tiny_len = 2;
+    char tiny[2] = {};
+    uint64_t small_req[10] = {(uint64_t)getpid(), 1, 0, (uint64_t)(uintptr_t)&tiny_len,
+                              (uint64_t)(uintptr_t)tiny};
+    errno = 0;
+    if (__mac_syscall("Quarantine", 182, small_req) != -1 || errno != ERANGE) ok = 0;
+
+    errno = 0;
+    if (__mac_syscall("Quarantine", 182, NULL) != -1 || errno != EFAULT) ok = 0;
+
+    printf("quarantine 182: %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
   }
 

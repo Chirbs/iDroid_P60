@@ -60,6 +60,8 @@ void clear_ro_cache_dirty();
 // Marks [addr, addr+len) used or free in the allocator (no host mapping change).
 void mark(uint64_t addr, uint64_t len, bool used);
 bool is_free(uint64_t addr, uint64_t len);
+// Guest virtual bytes currently mapped (excluding the unused PROT_NONE reservation).
+uint64_t mapped_bytes();
 
 // Finds a free, page-aligned range of len bytes at or above hint (first fit), marks it
 // used and returns it; 0 if none. align is a power of two >= kPage.
@@ -73,6 +75,16 @@ void release(uint64_t addr, uint64_t len);
 int map_anon(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int prot);
 int protect(uint64_t addr, uint64_t size, int prot);
 int deallocate(uint64_t addr, uint64_t size);
+
+// Per-process deferred reclamation ring buffer (mach_vm_deferred_reclamation_buffer_* and
+// mach_vm_reclaim_update_kernel_accounting_trap). Returns a kern_return_t / mach_error_t.
+int reclaim_allocate(uint32_t len, uint32_t max_len, uint64_t* addr_out,
+                     uint64_t* sampling_period_out);
+int reclaim_flush(uint32_t max_entries, uint64_t* bytes_reclaimed_out);
+int reclaim_resize(uint32_t new_len, uint64_t* bytes_reclaimed_out);
+int reclaim_query(uint64_t* addr_out, uint64_t* size_out);
+int reclaim_update_accounting(uint64_t* bytes_reclaimed_out);
+void reset_reclaim_lock_after_fork();
 
 // Writes n bytes over executable guest code and leaves the pages readable and executable.
 // In place where the host lets a mapping be writable and executable at once; else the

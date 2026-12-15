@@ -314,6 +314,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   (void)a;
   *out = NULL;
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);
+  enum { minFrameRate = 15, maxFrameRate = 30 };
   NSDictionary *empty = [NSDictionary dictionary];
   NSDictionary *configuration =
       @{@"Width" : @(state->width),
@@ -327,8 +328,8 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
         @{@"PrimaryScaler" : configuration, @"StillImage" : configuration},
     @"VideoOutputHandlers" : [NSDictionary dictionary],
     @"VideoOutputsEnabled" : [NSDictionary dictionary],
-    @"MinimumFrameRate" : @15,
-    @"MaximumFrameRate" : @30,
+    @"MinimumFrameRate" : @(minFrameRate),
+    @"MaximumFrameRate" : @(maxFrameRate),
 
     @"SupportedColorSpaces" : @[ @0 ],
     @"FormatIndex" : @0,
@@ -386,8 +387,11 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
         @"SensorWidth" : @(state->width),
         @"SensorHeight" : @(state->height),
         @"FormatDescription" : (id)fmt,
-        @"VideoMaxFrameRate" : @30,
-        @"VideoMinFrameRate" : @15
+        @"VideoMaxFrameRate" : @(maxFrameRate),
+        @"VideoMinFrameRate" : @(minFrameRate),
+        // Without this, AVCaptureDeviceFormat.maxExposureDuration is zero.
+        // Round up to whole microseconds; Fig caps it at exactly 1/minFrameRate.
+        @"VideoMaxIntegrationTime" : @((1000000 + minFrameRate - 1) / minFrameRate)
       } ]);
       CFRelease(fmt);
     }
@@ -428,6 +432,27 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   return 0;
 }
 typedef void (^FrameHandler)(CVPixelBufferRef, CMTime);
+// How long a stop waits for the pump to leave its read: the frame that is in flight, and no
+// more. CMCapture gives the capture graph's stop a few seconds and then calls the graph hung
+// — "Timed out stopping in the camera capture graph (possible hang in Back Camera)" — and ends
+// the daemon on a breakpoint. A stop that waits here without a bound is that trap, so this
+// waits a bounded while: the pump's read is ended by the stop's shutdown of the socket, and
+// its own session check ends it as soon as it has a frame in hand.
+#define kPumpStopMs 400
+static void pump_wait(struct StreamState *state, int ms) {  // holds state->lock
+  struct timespec deadline;
+  clock_gettime(CLOCK_REALTIME, &deadline);
+  deadline.tv_sec += ms / 1000;
+  deadline.tv_nsec += (long)(ms % 1000) * 1000000L;
+  if (deadline.tv_nsec >= 1000000000L) {
+    deadline.tv_sec++;
+    deadline.tv_nsec -= 1000000000L;
+  }
+  while (state->pumping &&
+         !(state->hasPumpThread && pthread_equal(pthread_self(), state->pumpThread))) {
+    if (pthread_cond_timedwait(&state->done, &state->lock, &deadline) == ETIMEDOUT) break;
+  }
+}
 static int stop_stream(CFTypeRef stream) {
   struct StreamState *state = CMBaseObjectGetDerivedStorage(stream);
   if (!state->lockInit) return 0;
@@ -448,14 +473,28 @@ static int stop_stream(CFTypeRef stream) {
   pthread_mutex_unlock(&state->lock);
   if (tfd >= 0) close(tfd);
   if (fd >= 0) {
-    shutdown(fd, SHUT_RDWR);
+    // The end of the connection, said so that the app reads it as one: a write half closed
+    // first (its reads come back 0, the end of the capture), then whatever it sent and this
+    // end has not read is taken and dropped. A close that leaves unread bytes ("shutter",
+    // one per still the app asked for) answers the app with a reset instead of that end —
+    // which on Android arrives as a JNI IOException and, under CheckJNI, ends the process
+    // with iOS. Draining the few bytes takes a moment and no waiting: it is O_NONBLOCK.
+    shutdown(fd, SHUT_WR);
+    uint8_t thrown;
+    while (recv(fd, &thrown, sizeof thrown, MSG_DONTWAIT) > 0) {
+    }
+    // Then the read half as well, and this is not the drain's work but the pump's: the pump
+    // reads this same socket through the descriptor start_stream handed it, and a read half
+    // still open is a read that never comes back. The stop that waits for the pump is
+    // CMCapture's own, and a pump waiting for a frame nothing will send is the daemon's
+    // "Timed out stopping in the camera capture graph (possible hang in Back Camera)" — a
+    // breakpoint (SIGTRAP) the daemon ends on. Ending the read half here is what makes the
+    // stop a stop.
+    shutdown(fd, SHUT_RD);
     close(fd);
   }
   pthread_mutex_lock(&state->lock);
-  while (state->pumping &&
-         !(state->hasPumpThread && pthread_equal(pthread_self(), state->pumpThread))) {
-    pthread_cond_wait(&state->done, &state->lock);
-  }
+  pump_wait(state, kPumpStopMs);  // the frame in flight, and no longer than that
   pthread_mutex_unlock(&state->lock);
   return 0;
 }
@@ -607,8 +646,8 @@ static int start_stream(CFTypeRef stream) {
     pthread_mutex_unlock(&state->lock);
     return -12780;
   }
-  while (state->pumping)
-    pthread_cond_wait(&state->done, &state->lock);
+  // A pump still leaving is waited for below, with the bound the stop has: waiting for it here
+  // and without one is the start of the graph's next lens or of its video, hanging.
   if (state->control) {
     pthread_mutex_unlock(&state->lock);
     return 0;
@@ -658,9 +697,12 @@ static int start_stream(CFTypeRef stream) {
     close(fd);
     return alreadyRunning ? 0 : -12780;
   }
-  while (state->pumping)
-    pthread_cond_wait(&state->done, &state->lock);
-  if (state->control || state->session != expectedSession) {
+  // A pump that is still leaving (a stop's own wait ran out, or the frame in flight is
+  // being written into a pool that a slow consumer is holding) must not hold this start:
+  // CMCapture waits on the start the way it waits on the stop, and a graph that waits is
+  // the same breakpoint. The answer is "not now" — the caller can start again.
+  pump_wait(state, kPumpStopMs);
+  if (state->pumping || state->control || state->session != expectedSession) {
     int alreadyRunning = state->control != 0;
     pthread_mutex_unlock(&state->lock);
     close(control);
@@ -755,14 +797,19 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     int kind = [device[@"iDroidStream"] intValue];
     if (!kind && [name isEqualToString:@"Front Camera"]) kind = 7;
     if (!kind && [name isEqualToString:@"Back Camera"]) kind = 5;
+    if (!kind && [name isEqualToString:@"Back Ultra Wide Camera"]) kind = 6;
+    if (!kind && [name isEqualToString:@"Back Telephoto Camera"]) kind = 8;
     const char *path = kind == 5 ? "/dev/idroid-camera-stream"
                      : kind == 6 ? "/dev/idroid-camera-ultrawide-stream"
-                     : kind == 7 ? "/dev/idroid-camera-front-stream" : NULL;
+                     : kind == 7 ? "/dev/idroid-camera-front-stream"
+                     : kind == 8 ? "/dev/idroid-camera-telephoto-stream" : NULL;
     if (!path) continue;
     BOOL front = kind == 7;
     NSString *port = device[@"iDroidPortType"];
     if (![port isKindOfClass:[NSString class]])
-      port = front ? @"PortTypeFront" : kind == 6 ? @"PortTypeBackSuperWide" : @"PortTypeBack";
+      port = front ? @"PortTypeFront"
+           : kind == 6 ? @"PortTypeBackSuperWide"
+           : kind == 8 ? @"PortTypeBackTelephoto" : @"PortTypeBack";
     NSDictionary *formats = device[@"MultiStream"][@"FigCaptureStreamFormats"];
     // Prepared profiles have one physical stream format per wide-angle lens.
     NSDictionary *format = formats.count == 1 ? [formats allValues].firstObject : nil;
