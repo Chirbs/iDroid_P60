@@ -21,11 +21,11 @@
 # that) `ios` is skipped and `build` takes the kept parts. A new image of the Mac runner (its
 # macOS, its Xcode's build) is only met when one of those files next changes.
 #
-# Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64; IDROID_KEYSTORE
-# with its IDROID_KEYSTORE_PASS/IDROID_KEY_PASS/IDROID_KEY_ALIAS is the same key under the names
-# docs/building.md gives it) signs with the project's key, so a build installs over the last one.
-# Without it (pull requests from forks) a key made for the run signs it; neither a tag nor the
-# beta is released that way.
+# Signing: the project's key, from the repository secret ANDROID_KEYSTORE (build/debug.keystore,
+# base64) — or IDROID_KEYSTORE with its IDROID_KEYSTORE_PASS/IDROID_KEY_PASS/IDROID_KEY_ALIAS, or
+# the fork-key family (FORK_KEYSTORE and its passwords, scripts/fork-key.sh) this fork signs its
+# builds with. Whichever it is, the builds install over one another. Without any (pull requests
+# from forks) a key made for the run signs it; neither a tag nor the beta is released that way.
 name: APK
 
 on:
@@ -360,13 +360,14 @@ jobs:
       - name: Signing key
         id: key
         env:
-          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
-          # The IDROID_* names are the ones docs/building.md gives a key of one's own, and what
-          # build-apk.sh reads: the release's key may be under either.
-          KEYSTORE_ID: ${{ secrets.IDROID_KEYSTORE || secrets.ANDROID_KEYSTORE }}
-          PASS_ID: ${{ secrets.IDROID_KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS }}
-          KEY_PASS_ID: ${{ secrets.IDROID_KEY_PASS || secrets.ANDROID_KEY_PASS }}
-          ALIAS_ID: ${{ secrets.IDROID_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          # The project's key, under whatever name it went into the secrets: upstream's
+          # ANDROID_KEYSTORE, the IDROID_* names docs/building.md gives a key of one's own, or
+          # the fork-key family (scripts/fork-key.sh) — this fork's usual key, the one its
+          # builds have always been signed with.
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE || secrets.IDROID_KEYSTORE || secrets.FORK_KEYSTORE }}
+          PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || secrets.IDROID_KEYSTORE_PASS || secrets.FORK_KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS || secrets.IDROID_KEY_PASS || secrets.FORK_KEY_PASS }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.IDROID_KEY_ALIAS || secrets.FORK_KEY_ALIAS }}
           FORK_KEYSTORE: ${{ secrets.FORK_KEYSTORE }}
           FORK_PASS: ${{ secrets.FORK_KEYSTORE_PASS }}
           FORK_KEY_PASS: ${{ secrets.FORK_KEY_PASS }}
@@ -400,13 +401,13 @@ jobs:
               echo "::warning::no FORK_KEYSTORE secret: this build installs over no other (scripts/fork-key.sh)"
               echo "ephemeral" > build/fork-key.txt
             fi
-          elif [ -n "${KEYSTORE:-$KEYSTORE_ID}" ]; then
-            echo "${KEYSTORE:-$KEYSTORE_ID}" | base64 --decode > build/debug.keystore
-            # The passwords and the alias go through as build-apk.sh names them, so a key of
-            # one's own (docs/building.md) signs as it does on this machine.
-            { echo "IDROID_KEYSTORE_PASS=${PASS_ID:-android}"
-              echo "IDROID_KEY_PASS=${KEY_PASS_ID:-${PASS_ID:-android}}"
-              echo "IDROID_KEY_ALIAS=${ALIAS_ID:-debug}"
+          elif [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 --decode > build/debug.keystore
+            # The passwords and the alias go through as build-apk.sh names them, so the key
+            # signs as it does on this machine (android/debug where none is set).
+            { echo "IDROID_KEYSTORE_PASS=${PASS:-android}"
+              echo "IDROID_KEY_PASS=${KEY_PASS:-${PASS:-android}}"
+              echo "IDROID_KEY_ALIAS=${ALIAS:-debug}"
             } >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
