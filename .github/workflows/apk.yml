@@ -75,8 +75,11 @@ jobs:
           # the run's page, and an annotation is.
           say() { while IFS= read -r line; do echo "::error title=javac::$line"; done; }
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          [ -f "$JAR" ] || yes | "$SDKMANAGER" "platforms;android-36" >/dev/null
+          # The SDK level build-apk.sh compiles against (Android 17: ACCESS_LOCAL_NETWORK and
+          # the rest of the API the app now uses are no lower).
+          JAR="$ANDROID_HOME/platforms/android-37.0/android.jar"
+          [ -f "$JAR" ] || JAR="$ANDROID_HOME/platforms/android-37/android.jar"
+          [ -f "$JAR" ] || yes | "$SDKMANAGER" "platforms;android-37.0" >/dev/null
           test -f "$JAR"
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           rm -rf build/javac && mkdir -p build/javac/gen
