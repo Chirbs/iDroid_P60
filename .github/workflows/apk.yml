@@ -2,6 +2,9 @@
 # the IPA installer and DNS bridge), as scripts/build-*.sh do by hand, and keeps it as the run's
 # artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
 # once (not a pre-release), which the app's check for new versions offers (UpdateCheck.java).
+# So does a dispatch with the copy's box ticked (the fork input): its release is the copy's,
+# titled with the fork's own version from git — the build a phone installs over its copy
+# (scripts/fork-key.sh).
 #
 # A build of main (a push, or a run by hand) is the beta: the pre-release "beta", its tag
 # moved to the commit, its APK always iDroid-beta.apk, its name "iDroid beta VERSION", from
@@ -480,10 +483,14 @@ jobs:
           if-no-files-found: error
 
   # Both publishing jobs say build's result themselves: the implicit success() looks at every job
-  # before, and ios, skipped where its parts are kept, would skip them too.
+  # before, and ios, skipped where its parts are kept, would skip them too. A dispatch with the
+  # copy's box ticked releases the copy here as well, under the fork's own version: the copy that
+  # installs over the copy a phone has (scripts/fork-key.sh), this fork's usual build.
   release:
     if: >-
-      !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+      !cancelled() && needs.build.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'workflow_dispatch' && inputs.fork))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -498,13 +505,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          FORK: ${{ github.event_name == 'workflow_dispatch' && inputs.fork && '1' || '' }}
         run: |
-          TAG=$GITHUB_REF_NAME
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/*.apk --clobber
+          set -euo pipefail
+          if [ -n "$FORK" ]; then
+            # A copy's release: titled and tagged with the fork's own version, the string a phone
+            # shows ("0.6-200-gc0a0084"). The tag carries no "v": a v-tag's push would build the
+            # app itself over this release (on: push tags v*).
+            [ -n "$VERSION" ]
+            TAG=$VERSION
+            mkdir rel
+            cp out/*.apk "rel/iDroid-$VERSION.apk"
+            (cd rel && sha256sum "iDroid-$VERSION.apk" > "iDroid-$VERSION.apk.sha256")
+            FILES=(rel/iDroid-$VERSION.apk rel/iDroid-$VERSION.apk.sha256)
           else
-            gh release create "$TAG" out/*.apk --title "iDroid ${TAG#v}" --latest --generate-notes \
-              --verify-tag
+            TAG=$GITHUB_REF_NAME
+            FILES=(out/*.apk)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+            gh release edit "$TAG" --latest --title "iDroid ${TAG#v}"
+          elif [ -n "$FORK" ]; then
+            gh release create "$TAG" "${FILES[@]}" --title "iDroid ${TAG#v}" --latest \
+              --generate-notes --target "$GITHUB_SHA"
+          else
+            gh release create "$TAG" "${FILES[@]}" --title "iDroid ${TAG#v}" --latest \
+              --generate-notes --verify-tag
           fi
 
   # A build of main as the beta: the APK first, then the name that says its version, so the
