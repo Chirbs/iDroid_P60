@@ -18,7 +18,7 @@ fixed by an environment toggle or a driver setting; the format has to be held.
 
 ## Where the format stops today
 
-In the pinned tree (`metal2vulkan ea3ae5c` + this tree's series), in the order the runtime asks:
+In the pinned tree (`metal2vulkan 88dec0fc4` + this tree's series), in the order the runtime asks:
 
 | Step | Where | Answer for 546 | Why |
 | --- | --- | --- | --- |
@@ -44,8 +44,8 @@ of two luma rows and none of the chroma plane, and the values vary between runs.
 bytes, so an *exact* store into a packed plane has no measured form.
 
 That matters for the plan below: a store has to be defined by this tree (a documented, honest
-choice), exactly as patch 0036 already did for the `RGB8_420_2P` chroma store ("Metal's own rule
-for that store is unmeasured").
+choice), exactly as the pinned tree already did for the `RGB8_420_2P` chroma store ("Metal's own
+rule for that store is unmeasured" — patch 0036 of the series this pin superseded, now upstream).
 
 ## What the camera actually asks
 
@@ -95,13 +95,13 @@ profile, and `scripts/test-gpu-patches.sh series` must read the patch back byte 
 
    That form is also bit-exact for the parts of the texture a pass does not touch, which is what
    makes it safe: `code → code / 1023 → round(· · 1023)` is the identity on all 1024 codes, so a
-   plane word loaded into the image and stored back is the same word it was. Patch 0036's
+   plane word loaded into the image and stored back is the same word it was. The pinned tree's
    "an `RGB8_420_2P` pass that renders less than the whole texture loads it first" rule is what
    guarantees the outside-area texels came from the planes rather than from a clear.
 
    The two rules this tree then has to define are the luma and chroma *values* of a texel the pass
    did draw: luma `round(clamp(G) · 1023)` at its own slot, and the 4:2:0 chroma store the 2×2 mean
-   of R and B, `round(mean · 1023)` — patch 0036's 8-bit rule, one code-width wider. Both go into
+   of R and B, `round(mean · 1023)` — the pinned tree's 8-bit rule, one code-width wider. Both go into
    `bind::ycbcr_convert`'s module docs as *this tree's* rule, not as Metal's. One residue stays
    unmeasured: a row whose width is not a multiple of 3 has a last word with 1 or 2 codes, and what
    Metal leaves in the unused bits is unknown (this tree would leave them as they were — the image
@@ -110,7 +110,7 @@ profile, and `scripts/test-gpu-patches.sh series` must read the patch back byte 
    validity of each new helper draw on every committed profile (`pipeline/own/samples.rs`'s
    `ycbcr_draws_are_valid_on_every_committed_profile`), and a runtime device test for a pass into
    a packed 420 surface (16×16 and 15×9, clear, load and store, bytes past the planes untouched),
-   in the shape of patch 0036's.
+   in the shape of the pinned tree's `RGB8_420_2P` one.
 
 Steps 1–2 and 5 are mechanical and can be written and compiled here. Step 3's store (step 4) is
 where correctness leaves what this sandbox can prove: it needs either a measurement of Metal's
@@ -130,9 +130,9 @@ packed store or an acceptance that the recorded file is this tree's, not Metal's
 
 | Step | Patch | State |
 | --- | --- | --- |
-| 0 — hold the format at all | `0050` | **written**: `YCbCrCodes::of` answered `None` for a packed format read as codes, so 546's representation was `NotImplemented` before any of the steps below ran — the refusal the camera actually hits. The code twins now read as codes. |
-| 2 — render a pipeline into it | `0049` | **in, CI-validated** (`series`: applies, reads as saved; `commits`: compiles): `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The store and load helpers of patch 0036 already render through an `R32G32B32A32_SFLOAT` image of floats, which is the format a packed attachment is filled with too, so step 3 extends those helpers rather than inventing a pipeline. |
-| 1 — hold the codes as planes | `0051` | **written**: `plane_formats` names the packed code formats' planes as `R32Uint` words (`packed_words`: 3 codes to 4 bytes), and `new_ycbcr_texture` makes each plane `ceil(codes / 3)` words wide, so the camera's `x420` surface is held (640 luma codes a row are 214 words, 856 bytes). Still to come for a shader to read one: the translator's word decode (`PLANE_CLASS`, `shape_bits`, the arms in `lower/texture/planes.rs`) — until then a texture of the format is held and refused a shader's read. | `plane_formats` gains the packed formats over `R32Uint` planes, `PLANE_CLASS`/`handle_kind`/`shape_bits` a word-per-texel shape, the decode arms in `lower/texture/planes.rs`, and the runtime's `new_ycbcr_texture` |
+| 0 — hold the format at all | `0041` | **written**: `YCbCrCodes::of` answered `None` for a packed format read as codes, so 546's representation was `NotImplemented` before any of the steps below ran — the refusal the camera actually hits. The code twins now read as codes. |
+| 2 — render a pipeline into it | `0040` | **in, CI-validated** (`series`: applies, reads as saved; `commits`: compiles): `ycbcr_renders` takes the packed 4:2:0 formats, so their representation has an `R32G32B32A32_SFLOAT` attachment candidate (`FormatEmulation::YCbCrRendered`) and a pipeline over one compiles. The store and load helpers of the pinned tree already render through an `R32G32B32A32_SFLOAT` image of floats, which is the format a packed attachment is filled with too, so step 3 extends those helpers rather than inventing a pipeline. |
+| 1 — hold the codes as planes | `0042` | **written**: `plane_formats` names the packed code formats' planes as `R32Uint` words (`packed_words`: 3 codes to 4 bytes), and `new_ycbcr_texture` makes each plane `ceil(codes / 3)` words wide, so the camera's `x420` surface is held (640 luma codes a row are 214 words, 856 bytes). Still to come for a shader to read one: the translator's word decode (`PLANE_CLASS`, `shape_bits`, the arms in `lower/texture/planes.rs`) — until then a texture of the format is held and refused a shader's read. | `plane_formats` gains the packed formats over `R32Uint` planes, `PLANE_CLASS`/`handle_kind`/`shape_bits` a word-per-texel shape, the decode arms in `lower/texture/planes.rs`, and the runtime's `new_ycbcr_texture` |
 | 3 — render into the planes | — | after 1: `renders_planes`, `pass.rs`'s hard-coded `pf == RGB84202P`, and the three packed helper shaders |
 | 4 — the store's rule | — | the rule is written down (`packed_renders`' doc); the shader comes with step 3 |
 | 5 — tests | — | the translator's unit tests come with 1 and 2; the device test with 3 |
@@ -143,7 +143,7 @@ so the camera's pass would stop at the surface rather than at the pipeline.
 **What the log's refusal was.** The `NotImplemented(Format)` at attachment 546 is decided in
 `ycbcr_repr`'s `YCbCrCodes::of` lookup, not in `ycbcr_renders`: a packed format read as codes got
 `None`, `repr` fell to `NotImplemented`, and the representation had no attachment candidate. So
-`0050` (the lookup) is the fix for the refusal, and `0049` (the render rule) is the fix for the
+`0041` (the lookup) is the fix for the refusal, and `0040` (the render rule) is the fix for the
 pass that comes after it.
 
 The `GPU patches` workflow (`.github/workflows/gpu-patches.yml`) is the gate each step has to

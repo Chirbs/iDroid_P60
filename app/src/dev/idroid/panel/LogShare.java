@@ -39,7 +39,6 @@ final class LogShare {
      * report needs it renamed first), and the name is what those look at. The same run is in
      * both archives of a share: the .log one for a developer, the .txt one for a report.
      */
-    private static final String SHARE_TXT = "idroid-logs-";
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
     private static final String[] CRASH_DIRS = {
         "root/private/var/mobile/Library/Logs/CrashReporter", "root/private/var/root/Library/Logs/CrashReporter",
@@ -58,15 +57,8 @@ final class LogShare {
      * writes them. Only the names differ; the bytes are the files'.
      */
     static File collect(Context c, boolean txt) throws IOException {
-        File dir = LogProvider.dir(c);
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no " + dir);
-        File[] old = dir.listFiles();
-        if (old != null) for (File f : old) f.delete();  // an archive is shared once
-
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        File zip = new File(dir, (txt ? SHARE_TXT : "idroid-logs-") + stamp + (txt ? "-txt" : "") + ".zip");
-        File home = Kernel.home(c);
-        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
+        return archive(LogProvider.dir(c), txt, out -> {
+            File home = Kernel.home(c);
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c)
                     + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
                     + "\n\n" + listing(home));
@@ -74,7 +66,45 @@ final class LogShare {
             for (String name : SETTINGS) tail(out, named(name, txt), new File(home, name), LOG_TAIL);
             logcat(out, home, txt);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d), txt);
+        });
+    }
+
+    interface Contents {
+        void write(ZipOutputStream out) throws IOException;
+    }
+
+    private static File lastLogs, lastTxt;  // break ties on filesystems with coarse modification times
+
+    // A recipient may still be opening the previous URI. Serialize collectors across
+    // activity recreations, never reuse a name and rotate only after a successful close.
+    // Each of the two archives of a share (the .txt one and the .log one) rotates by its
+    // own name, so one of a pair is never taken for the other's older archive.
+    static synchronized File archive(File dir, boolean txt, Contents contents) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no " + dir);
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        File zip = File.createTempFile("idroid-logs-" + stamp + (txt ? "-txt" : "") + "-", ".zip", dir);
+        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
+            contents.write(out);
+        } catch (IOException | RuntimeException e) {
+            zip.delete();
+            throw e;
         }
+        File last = txt ? lastTxt : lastLogs;
+        File previous = null;
+        File[] files = dir.listFiles();
+        if (files != null) for (File f : files) {
+            String name = f.getName();
+            if (f.equals(zip) || !name.startsWith("idroid-logs-") || !name.endsWith(".zip")) continue;
+            if (name.contains("-txt-") != txt) continue;
+            if (previous == null || f.equals(last)
+                    || (!previous.equals(last) && f.lastModified() > previous.lastModified())) {
+                if (previous != null) previous.delete();
+                previous = f;
+            } else {
+                f.delete();
+            }
+        }
+        if (txt) lastTxt = zip; else lastLogs = zip;
         return zip;
     }
 
@@ -157,16 +187,27 @@ final class LogShare {
     }
 
     /** A file's last bytes, with a line that says what was left out. */
-    private static void tail(ZipOutputStream out, String name, File f, long max) throws IOException {
+    static void tail(ZipOutputStream out, String name, File f, long max) throws IOException {
         if (!f.isFile()) return;
         try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
             long len = r.length(), from = Math.max(0, len - max);
             out.putNextEntry(new ZipEntry(name));
             if (from > 0) out.write(("[the first " + from + " of " + len + " bytes are left out]\n").getBytes("UTF-8"));
-            r.seek(from);
-            if (from > 0) while (r.getFilePointer() < len && r.read() != '\n') { }  // from a line's start
+            // A boot can truncate the file and a running guest can keep appending.
+            // Stop at EOF or the original end. Include the preceding byte in the scan
+            // so a line starting exactly at the limit is kept.
+            boolean skip = from > 0;
+            long start = skip ? from - 1 : from;
+            r.seek(start);
             byte[] buf = new byte[64 << 10];
-            for (int n; (n = r.read(buf)) > 0; ) out.write(buf, 0, n);
+            for (long left = len - start; left > 0; ) {
+                int n = r.read(buf, 0, (int) Math.min(buf.length, left));
+                if (n <= 0) break;
+                left -= n;
+                int i = 0;
+                while (skip && i < n) skip = buf[i++] != '\n';
+                if (i < n) out.write(buf, i, n - i);
+            }
             out.closeEntry();
         } catch (IOException e) {
             out.closeEntry();  // (one unreadable file does not spoil the rest)
