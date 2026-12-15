@@ -25,6 +25,9 @@ public surface's tables name it (api_surface, api_signatures).
 
 tests: the plane formats of the nine packed code formats are words, their
 layout 3 codes to 4 bytes, and the unpacked and converted ones are unchanged.
+iDroid: f54bf06
+Upstream-Status: Inappropriate [iDroid's ten-bit video: Metal's own store into a packed plane is unmeasured]
+Signed-off-by: Chirbs <32370267+Chirbs@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/texture.rs    | 15 +++-
  crates/metal2vulkan/src/metal/format/mod.rs   |  2 +-
